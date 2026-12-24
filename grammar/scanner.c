@@ -818,8 +818,20 @@ bool tree_sitter_groovy_external_scanner_scan(
                 return false;
             }
             if (c == '\n' || c == '\r') {
-                if (!after_comma || spaced) {
+                if (spaced) {
                     goto not_type;
+                }
+                // ... or before a `>`: `Map<` then `String` then `> m = x`.
+                if (!after_comma) {
+                    while (is_whitespace(lexer->lookahead)) {
+                        advance(lexer);
+                    }
+                    if (lexer->lookahead != '>') {
+                        goto not_type;
+                    }
+                    multiline = true;
+                    prev_space = true;
+                    continue;
                 }
                 multiline = true;
                 advance(lexer);
@@ -959,6 +971,10 @@ bool tree_sitter_groovy_external_scanner_scan(
             ok = lexer->lookahead == '>';
         } else if (c == ';' || c == '}') {
             ok = tight;
+        } else if (c == '&' || c == '|') {
+            // `k in List<String> && b`: no comparison ends in `>` before `&&` or `||`.
+            advance(lexer);
+            ok = lexer->lookahead == c;
         } else if (c == '.' || c == '\n' || c == '\r' || lexer->eof(lexer)) {
             // A type at the end of its line is a command call's last
             // argument, `tag List<String>` (Groovy 3 and 4), unless a `.`
@@ -2018,8 +2034,8 @@ bool tree_sitter_groovy_external_scanner_scan(
         if ((lexer->lookahead == '\n' || lexer->lookahead == '\r') && !lenient) {
             // At the start of a statement it may run over lines too, as Groovy
             // 3 and 4 read it: `/ *` then ` * text` then `/`. Only when its `/`
-            // then ends the line, so `x = 4` then `/ 2` stays a division
-            // where a later line holds a `/`.
+            // then ends the line or a `.` and a name follow (`/.stripMargin()`), so
+            // `x = 4` then `/ 2` stays a division where a later line holds a `/`.
             if (!line_start) {
                 break;
             }
@@ -2032,8 +2048,13 @@ bool tree_sitter_groovy_external_scanner_scan(
         while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
             advance(lexer);
         }
-        found_close = lexer->eof(lexer) || lexer->lookahead == '\n' || lexer->lookahead == '\r'
-            || lexer->lookahead == ';';
+        if (lexer->lookahead == '.') {
+            advance(lexer);
+            found_close = is_ident_start(lexer->lookahead);
+        } else {
+            found_close = lexer->eof(lexer) || lexer->lookahead == '\n'
+                || lexer->lookahead == '\r' || lexer->lookahead == ';';
+        }
     }
     if (!found_close) {
         return false;

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Five valid Groovy 3 and 4 forms now parse: `var` before a type (`var Map<K, V> m = x`), `in` with a generic type before `&&` or `||`, type arguments with a line break before the closing `>`, a method named `as` called first in a closure (`{ as(it, 1) }`), and a slashy string over several lines with a method called on it (`/.stripMargin()`). ([#304](https://github.com/costajohnt/groovyfmt/issues/304))
 - JetBrains plugin: built and tested against LSP4IJ 0.30.1. LSP4IJ 0.30.1 and later no longer leave a `groovyfmt --lsp` process running when a settings change restarts the server during startup; update LSP4IJ in the IDE to get the fix. ([#97](https://github.com/costajohnt/groovyfmt/issues/97))
 
 ## 0.32.0 (2026-11-20)

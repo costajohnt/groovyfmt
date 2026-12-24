@@ -2458,6 +2458,10 @@
           "named": true
         },
         {
+          "type": "method_invocation",
+          "named": true
+        },
+        {
           "type": "multi_assignment_declaration",
           "named": true
         },

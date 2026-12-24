@@ -187,11 +187,20 @@ function memberModifiers($) {
 // A closure after its `{`.
 function closureBody($) {
   return [
-    optional(seq(optional($._line_break), $.closure_parameters)),
     choice(
-      repeat(choice($._statement, ';', $._line_break)),
-      alias($._closure_command, $.command_chain),
-      alias($._closure_declaration, $.local_variable_declaration),
+      seq(
+        optional(seq(optional($._line_break), $.closure_parameters)),
+        choice(
+          repeat(choice($._statement, ';', $._line_break)),
+          alias($._closure_command, $.command_chain),
+          alias($._closure_declaration, $.local_variable_declaration),
+        ),
+      ),
+      // Not after parameters, where `as` must stay a name: `{ String as -> as }`.
+      seq(
+        alias($._closure_as_call, $.method_invocation),
+        repeat(choice($._statement, ';', $._line_break)),
+      ),
     ),
     '}',
   ];
@@ -1740,7 +1749,13 @@ module.exports = grammar({
       seq(
         optional('final'),
         // `def final x = 1` puts the modifier after `def`.
-        choice('def', seq('def', 'final'), alias($._var_keyword, 'var'), seq('def', field('type', $._type))),
+        // `var` may precede a type as `def` does: `var Map<K, V> m`.
+        choice(
+          'def',
+          seq('def', 'final'),
+          alias($._var_keyword, 'var'),
+          seq(choice('def', alias($._var_keyword, 'var')), field('type', $._type)),
+        ),
         $.variable_declarator,
         repeat(seq(',', $.variable_declarator)),
       ),
@@ -3026,6 +3041,13 @@ module.exports = grammar({
     // lambda's body: `{ x -> println x }`, `{ println it }`. Elsewhere
     // `foo bar` stays two statements (see command_chain).
     closure: $ => seq('{', ...closureBody($)),
+
+    // A method named `as` called first in a closure, `{ as(it, 1) }`, where a
+    // parameter may also be named `as` and so the word lexes as the keyword.
+    _closure_as_call: $ => seq(
+      field('function', alias('as', $.identifier)),
+      field('arguments', $.argument_list),
+    ),
 
     _closure_command: $ => seq(
       field('receiver', choice(
