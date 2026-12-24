@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
+
 ## 0.32.1 (2026-12-23)
 
 ### Fixed
