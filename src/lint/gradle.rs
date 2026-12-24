@@ -441,6 +441,7 @@ fn convention_reads(cx: &mut GradleCtx) {
             && !shadowed(cx.src, n, name)
             && !build.gradle_property(name)
             && !build.ext_names().contains(name)
+            && !renames_missing_file(cx.src, n, build.path())
         {
             let with = if since == 9 {
                 " with the plugin conventions"
@@ -454,6 +455,34 @@ fn convention_reads(cx: &mut GradleCtx) {
             ));
         }
     }
+}
+
+/// Whether `n` is read in the `rename { }` of a `from('LICENSE') { }` with no such file beside
+/// the build script: with nothing to copy, Gradle never runs the closure. The Fabric mod
+/// template's `rename { "${it}_${project.archivesBaseName}" }` is in many mods whose file is
+/// `LICENSE.txt`. Only in a `build*.gradle`, as a script applied from another directory
+/// resolves the path against its project, and not in a block for other projects.
+fn renames_missing_file(src: &str, n: Node, script: &Path) -> bool {
+    let names: Vec<&str> = owners(n, src).collect();
+    if !names.starts_with(&["rename", "from"])
+        || names
+            .iter()
+            .any(|o| matches!(*o, "subprojects" | "allprojects" | "project" | "configure"))
+        || !script
+            .file_name()
+            .is_some_and(|f| f.to_string_lossy().starts_with("build"))
+    {
+        return false;
+    }
+    let file = std::iter::successors(n.parent(), |p| p.parent())
+        .filter(|p| p.kind() == "closure")
+        .nth(1)
+        .and_then(|from| from.parent()?.child_by_field_name("arguments"))
+        .filter(|args| args.named_child_count() == 1)
+        .and_then(|args| args.named_child(0))
+        .filter(|a| a.kind() == "string_literal")
+        .map(|a| text(a, src).trim_matches(['\'', '"']));
+    file.is_some_and(|f| !f.contains(['$', '*', '?', '\\']) && !script.with_file_name(f).exists())
 }
 
 /// The GradleRemovedApi reports gathered in `cx.removed`, by the wrapper's version.
@@ -2685,6 +2714,46 @@ mod tests {
         .unwrap();
         std::fs::write(sub.join("gradle.properties"), "mainClassName=a.B\n").unwrap();
         assert_eq!(lines(&sub, "build.gradle", src), Vec::<usize>::new());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The Fabric template's rename runs only when its `from` file is beside the build script.
+    /// Checked under 9.9.4: `jar` fails with a `LICENSE` there and passes without one.
+    #[test]
+    fn removed_convention_read_in_a_rename_needs_its_file() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-rename-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
+        std::fs::write(
+            root.join("gradle/wrapper/gradle-wrapper.properties"),
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\n",
+        )
+        .unwrap();
+        let hits = |name: &str, src: &str| {
+            rules(root.join(name).to_str().unwrap(), src)
+                .iter()
+                .filter(|r| r.0 == "GradleRemovedApi")
+                .count()
+        };
+        let read = "rename { \"${it}_${project.archivesBaseName}\" }";
+        let jar = format!("jar {{\n    from('LICENSE') {{\n        {read}\n    }}\n}}\n");
+        assert_eq!(hits("build.gradle", &jar), 0);
+        // a script applied from elsewhere, a block for other projects, a pattern, a second
+        // file, a rename of everything, and a read outside the rename
+        assert_eq!(hits("jar.gradle", &jar), 1);
+        for src in [
+            format!("subprojects {{ {jar} }}\n"),
+            jar.replace("'LICENSE'", "\"${x}\""),
+            jar.replace("'LICENSE'", "'LICENSE*'"),
+            jar.replace("'LICENSE'", "'LICENSE', 'NOTICE'"),
+            format!("jar {{ {read} }}\n"),
+            "jar { from('LICENSE') { into project.archivesBaseName } }\n".to_string(),
+        ] {
+            assert_eq!(hits("build.gradle", &src), 1, "{src}");
+        }
+        std::fs::write(root.join("LICENSE.txt"), "").unwrap();
+        assert_eq!(hits("build.gradle", &jar), 0);
+        std::fs::write(root.join("LICENSE"), "").unwrap();
+        assert_eq!(hits("build.gradle", &jar), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
