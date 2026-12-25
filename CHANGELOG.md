@@ -6,6 +6,10 @@
 
 - GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
 
+### Changed
+
+- `--lint` is faster in large projects. The project-wide scans behind the Spock and unused private member rules use every core, and the Spock scan doesn't run when every Spock rule is off. `--lint --fix` no longer lints a file a second time when it has nothing to fix. ([#316](https://github.com/costajohnt/groovyfmt/issues/316))
+
 ## 0.32.1 (2026-12-23)
 
 ### Fixed

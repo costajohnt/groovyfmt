@@ -17,6 +17,7 @@
 use super::Violation;
 use super::unused::{lcfirst, property_names};
 use crate::config::{self, Config, Resolver};
+use crate::walk::par_map;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -25,6 +26,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// `MAX_FILE_BYTES`), its reports are dropped.
 const MAX_FILES: usize = 20_000;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Files scanned at a time (`Index::build`).
+const CHUNK: usize = 512;
 
 const RULES: [&str; 2] = ["UnusedPrivateMethod", "UnusedPrivateField"];
 
@@ -217,18 +221,21 @@ fn classes_of(root: &Path, fixed: Option<Config>) -> Classes {
     if capped {
         return classes;
     }
-    for f in files {
-        let Ok(src) = std::fs::read_to_string(&f) else {
-            continue;
-        };
-        if !src.contains("class") {
-            continue;
+    // the lint workers all wait for this, so it has every core
+    let found = par_map(&files, |f| {
+        let mut classes = Classes::new();
+        if let Ok(src) = std::fs::read_to_string(f)
+            && src.contains("class")
+        {
+            let tree = crate::parse(&src);
+            if !tree.root_node().has_error() {
+                super::spock::classes(tree.root_node(), &src, &mut classes);
+            }
         }
-        let tree = crate::parse(&src);
-        if tree.root_node().has_error() {
-            continue;
-        }
-        super::spock::classes(tree.root_node(), &src, &mut classes);
+        Ok(classes)
+    });
+    for (name, sups) in found.into_iter().flatten().flatten() {
+        classes.entry(name).or_default().extend(sups);
     }
     classes
 }
@@ -255,23 +262,31 @@ impl Index {
         if capped {
             return idx;
         }
-        for (i, f) in files.iter().enumerate() {
-            // a file that went away or can't be read uses nothing
-            let Ok(src) = std::fs::read(f) else { continue };
-            let i = u32::try_from(i).unwrap_or(u32::MAX - 1);
-            scan(&src, |w, kind| {
-                let Ok(w) = std::str::from_utf8(w) else {
-                    return;
-                };
-                let e = match idx.words.get_mut(w) {
-                    Some(e) => e,
-                    None => idx.words.entry(w.into()).or_default(),
-                };
-                match e.last_mut() {
-                    Some((f, k)) if *f == i => *k |= kind,
-                    _ => e.push((i, kind)),
-                }
+        // in chunks, so only one chunk's words are held twice
+        for (c, chunk) in files.chunks(CHUNK).enumerate() {
+            let found = par_map(chunk, |f| {
+                let mut words: HashMap<Box<str>, u8> = HashMap::new();
+                // a file that went away or can't be read uses nothing
+                let src = std::fs::read(f).unwrap_or_default();
+                scan(&src, |w, kind| {
+                    let Ok(w) = std::str::from_utf8(w) else {
+                        return;
+                    };
+                    match words.get_mut(w) {
+                        Some(k) => *k |= kind,
+                        None => {
+                            words.insert(w.into(), kind);
+                        }
+                    }
+                });
+                Ok(words)
             });
+            for (i, words) in found.into_iter().enumerate() {
+                let i = u32::try_from(c * CHUNK + i).unwrap_or(u32::MAX - 1);
+                for (w, kind) in words.into_iter().flatten() {
+                    idx.words.entry(w).or_default().push((i, kind));
+                }
+            }
         }
         idx.files = files;
         idx
@@ -452,5 +467,38 @@ fn scan(src: &[u8], mut f: impl FnMut(&[u8], u8)) {
         };
         prev = if kind == BARE { &src[start..i] } else { b"" };
         f(&src[start..i], kind);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_class_scan_runs_only_for_the_spock_rules() {
+        // #316: with every Spock rule off the project was still scanned
+        let root = std::env::temp_dir().join(format!("groovyfmt-spock-off-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(
+            root.join("Base.groovy"),
+            "class Base extends Specification { }\n",
+        )
+        .unwrap();
+        let file = root.join("A.groovy");
+        let src = "class A extends Base {\n  def f() {\n    then:\n    if (x) { y == 1 }\n  }\n}\n";
+        let off: String = super::super::spock::RULES
+            .iter()
+            .map(|r| format!("{} = false\n", r.name))
+            .collect();
+        let scanned = |config: &str| {
+            let projects = Projects::new(None);
+            let cfg = Config::parse(config).unwrap();
+            let vs = super::super::run(&file, &file, src, &cfg, &projects).unwrap();
+            let n = projects.classes.lock().unwrap().len();
+            (n, vs.iter().any(|v| v.rule.starts_with("Spock")))
+        };
+        assert_eq!(scanned(""), (1, true));
+        assert_eq!(scanned(&format!("[lint]\n{off}")), (0, false));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
