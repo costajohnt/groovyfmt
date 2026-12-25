@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fails unless the pushed tag (GITHUB_REF_NAME) is v<Cargo.toml version>, the VS Code
 # extension has the same version, the JetBrains plugin takes its version from Cargo.toml,
-# the checked-out commit is on origin/main, and
-# CHANGELOG.md has a heading for the version. Run from the repository root with full history fetched.
+# the versions pinned in the docs' examples are this one, the checked-out commit is on
+# origin/main, and CHANGELOG.md has a heading for the version. Run from the repository root with full history fetched.
 set -euo pipefail
 
 tag=${GITHUB_REF_NAME:?GITHUB_REF_NAME is not set}
@@ -21,6 +21,14 @@ fi
 # The JetBrains plugin has no version of its own: its build reads Cargo.toml's.
 if ! grep -qF 'file("../../Cargo.toml")' editors/jetbrains/build.gradle.kts; then
   echo "::error::editors/jetbrains/build.gradle.kts no longer takes its version from Cargo.toml"
+  exit 1
+fi
+# the examples: `groovyfmt@v1.2.3`, `rev: v1.2.3`, `version: 1.2.3`, `version = '1.2.3'`, `version '1.2.3'`
+if stale=$(grep -nE "(groovyfmt@v|rev: v|version:? (= )?'?)[0-9]+\.[0-9]+\.[0-9]+" \
+  README.md docs/ci.md gradle-plugin/README.md site/index.html |
+  grep -vE "(groovyfmt@v|rev: v|version:? (= )?'?)${version//./\\.}([^0-9.]|$)"); then
+  echo "::error::These examples don't pin $version:"
+  echo "$stale"
   exit 1
 fi
 if ! git merge-base --is-ancestor HEAD origin/main; then

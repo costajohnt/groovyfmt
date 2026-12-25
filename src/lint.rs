@@ -952,7 +952,17 @@ mod tests {
         let want = format!("{n} rules, {on} on by default");
         assert!(read("README.md").contains(&want), "README.md: {want}");
         let want = format!("has {n} rules, {on} of them on by default");
-        assert!(read("docs/lint.md").contains(&want), "docs/lint.md: {want}");
+        let docs = read("docs/lint.md");
+        assert!(docs.contains(&want), "docs/lint.md: {want}");
+        // each rule's row: its default, and whether --fix fixes it
+        for r in RULES {
+            let start = format!("| {} | {} | ", r.name, if r.default { "on" } else { "off" });
+            let row = docs.lines().find(|l| l.starts_with(&start));
+            let row = row.unwrap_or_else(|| panic!("docs/lint.md: no row `{start}`"));
+            let fixable = r.fixable || PARTLY_FIXABLE.contains(&r.name);
+            let says = row.contains("Fixable") || row.contains("Partly fixable");
+            assert_eq!(says, fixable, "docs/lint.md: {row}");
+        }
     }
 
     #[test]
