@@ -842,8 +842,29 @@ mod tests {
             // conservative: Groovy reads these two statements, as no argument can be a parameter
             "FOO;\nbar(1)\n",
             "FOO;\nbar(x.y)\n",
+            // #308, on 2.5.23, 3.0.22 and 4.0.24: a declaration with no type gives its name
+            // as the type, also in a class, where the next member is the constructor
+            "def FOO;\nbar()\n",
+            "@Field FOO;\nbar()\n",
+            "def FOO;\n'bar'()\n",
+            "class S {\n  static FOO;\n  S() { }\n}\n",
+            "class S {\n  private FOO;\n\n  S() { }\n}\n",
+            "class S {\n  @Deprecated FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO; // c\n  /* d */ S() { }\n}\n",
         ] {
             assert_eq!(semis(src), 0, "{src:?}");
+        }
+        // still two members or statements without the `;` on all three
+        for src in [
+            "class S {\n  static foo;\n  S() { }\n}\n",
+            "class S {\n  static Object FOO;\n  S() { }\n}\n",
+            "class S {\n  static A, FOO;\n  S() { }\n}\n",
+            "class S {\n  static A = FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO;\n  private S() { }\n}\n",
+            "class S {\n  static FOO;\n  @Deprecated S() { }\n}\n",
+            "def f() {\n  def FOO;\n  bar()\n}\n",
+        ] {
+            assert_eq!(semis(src), 1, "{src:?}");
         }
         // same meaning without the `;` on all three
         for src in [

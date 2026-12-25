@@ -471,13 +471,14 @@ fn unnecessary_gstring(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// (`foo();` then `{ -> x }.call()`) or `++` / `--` (`a[0];` then `++n`): either way
 /// removing it would change the program, here by making the closure an argument of the
 /// statement before, or the `++` a postfix increment of it. Nor one between top-level
-/// statements that Groovy 3+ would join into a method declaration (`joins_declaration`).
+/// statements or class members that Groovy 3+ would join into a method declaration
+/// (`joins_declaration`).
 fn unnecessary_semicolon(src: &str, n: Node, rest: &[Node], v: &mut Vec<Violation>) {
     if n.parent().is_some_and(|p| {
         p.kind().contains("enum")
             || p.kind() == "for_statement"
             || (p.kind() == "while_statement" && p.child_by_field_name("body") == Some(n))
-            || (p.kind() == "source_file"
+            || (matches!(p.kind(), "source_file" | "class_body")
                 && statement_beside(n, Node::prev_sibling)
                     .zip(statement_beside(n, Node::next_sibling))
                     .is_some_and(|(a, b)| joins_declaration(src, a, b)))
@@ -513,18 +514,43 @@ fn statement_beside<'t>(n: Node<'t>, step: fn(&Node<'t>) -> Option<Node<'t>>) ->
     x.is_named().then_some(x)
 }
 
-/// Whether Groovy 3 and 4 read the top-level statements `a` and `b`, on separate lines with
-/// no `;` between them, as one method declaration (#211): `a` a type (a name whose last part
+/// Whether Groovy 3 and 4 read the top-level statements or class members `a` and `b`, on
+/// separate lines with no `;` between them, as one method declaration (#211): `a` a type (a name whose last part
 /// is capitalized: `FOO`, `a.B`, `List<String>`, `String[]`) and `b` a call
 /// (`bar()`, `'bar'(x)`), so `FOO` then `bar()` declares `FOO bar()`, an error without a
 /// body, and `FOO` then `bar(x) { x }` silently declares a method. Groovy 2 reads two
 /// statements. Any call is taken, though only one whose arguments read as parameters
-/// (`bar(x)`, `bar(Foo)`, not `bar(1)`) joins.
+/// (`bar(x)`, `bar(Foo)`, not `bar(1)`) joins. `a` can also be a variable or field with a
+/// modifier or annotation and no type or value (`static FOO`, `def FOO`), whose name is then
+/// the type, and `b` a method or constructor with no modifier: `static FOO` then `S() { }`
+/// declares `static FOO S() { }`, and the class loses its constructor (#308).
 pub(crate) fn joins_declaration(src: &str, a: Node, b: Node) -> bool {
-    if a.kind() != "expression_statement" || b.kind() != "expression_statement" {
+    let ty = match a.kind() {
+        "expression_statement" => a,
+        "local_variable_declaration" | "field_declaration" => {
+            let mut c = a.walk();
+            let mut parts = a
+                .named_children(&mut c)
+                .filter(|n| !n.kind().contains("comment") && n.kind() != "annotation");
+            match (parts.next(), parts.next()) {
+                (Some(d), None)
+                    if d.kind() == "variable_declarator"
+                        && d.child_by_field_name("value").is_none() =>
+                {
+                    d
+                }
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    if !matches!(
+        b.kind(),
+        "expression_statement" | "method_declaration" | "constructor_declaration"
+    ) {
         return false;
     }
-    let mut t = text(a, src).trim_end();
+    let mut t = text(ty, src).trim_end();
     while let Some(r) = t.strip_suffix("[]") {
         t = r.trim_end();
     }
