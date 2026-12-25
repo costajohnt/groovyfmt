@@ -43,13 +43,13 @@ The schema is versioned. `version` changes whenever a field is removed or change
 | `fixable` | whether `--lint --fix` would fix it |
 | `summary` | counts of files by status (`errors` counts `error`) and of diagnostics; with a baseline in use, also `baselined` (violations it held back) and `stale_baseline_entries` |
 
-Strings are standard JSON. Every control character is escaped, and so is a `[` after `##` (as `[`). So file names and quoted source can't act as terminal escapes or GitHub Actions workflow commands when the document is printed in a log. A JSON parser reads back the original text.
+Strings are standard JSON. Every control character and bidirectional text control is escaped, and so is a `[` after `##` (as `[`). So file names and quoted source can't act as terminal escapes or GitHub Actions workflow commands when the document is printed in a log. A JSON parser reads back the original text.
 
 Suppressed and baselined violations are left out ([lint](lint.md#suppressing-reports)).
 
 ## SARIF
 
-`--output-format sarif`, with `--lint` or `--syntax`, prints a SARIF 2.1.0 log of the same diagnostics. Every rule (and `ParseError`) is described from the rule table. Upload it to GitHub code scanning:
+`--output-format sarif`, with `--lint` or `--syntax`, prints a SARIF 2.1.0 log of the same diagnostics. A `](` in a message becomes `] (`, since SARIF reads `[text](url)` as a link. Every rule (and `ParseError`) is described from the rule table. Upload it to GitHub code scanning:
 
 ```yaml
 - run: groovyfmt --lint --output-format sarif > groovyfmt.sarif || true

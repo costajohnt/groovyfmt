@@ -10,6 +10,8 @@ use std::path::PathBuf;
 pub fn git_changed(rev: &str) -> HashSet<PathBuf> {
     let git = |args: &[&str]| -> Vec<u8> {
         let o = std::process::Command::new("git")
+            // a command the repository's own config can name, which both of these would run
+            .args(["-c", "core.fsmonitor=false"])
             .args(args)
             .stdin(std::process::Stdio::null())
             .output()

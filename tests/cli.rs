@@ -1442,6 +1442,19 @@ fn changed_since_limits_the_run_to_files_git_sees_as_changed() {
     let o = run(&d.0, &["--check", "--changed-since", "HEAD"], None);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert_eq!(stdout(&o), "Edited.groovy\nsub/New.groovy\n");
+    // #310: a command in the repository's own git config isn't run
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        d.write(".git/monitor", "#!/bin/sh\ntouch .git/monitor-ran\n");
+        let monitor = d.0.join(".git/monitor");
+        std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&["config", "core.fsmonitor", ".git/monitor"]);
+        let again = run(&d.0, &["--check", "--changed-since", "HEAD"], None);
+        assert_eq!(stdout(&again), stdout(&o));
+        assert!(!d.0.join(".git/monitor-ran").exists());
+        git(&["config", "--unset", "core.fsmonitor"]);
+    }
     // from a subdirectory, only what is under it
     let o = run(&d.0.join("sub"), &["--check", "--changed-since=HEAD"], None);
     assert_eq!(stdout(&o), "New.groovy\n");
@@ -4525,6 +4538,17 @@ fn an_unknown_rule_is_a_warning_unless_it_looks_like_a_typo() {
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     assert!(
         stderr(&o).contains("unknown lint rule `SomeFutureRule` (known: "),
+        "{}",
+        stderr(&o)
+    );
+    // #310: the name is printed on one line, whatever it holds
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\n\"SomeFutureRule\\n::error::x\\u001b[31m\" = true\n",
+    );
+    let o = run(&d.0, &["--check", "--output-format", "github"], None);
+    assert!(
+        stderr(&o).contains(r"unknown lint rule `SomeFutureRule\n::error::x\u{1b}[31m` ignored"),
         "{}",
         stderr(&o)
     );

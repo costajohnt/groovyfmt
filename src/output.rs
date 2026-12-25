@@ -3,7 +3,7 @@
 
 use crate::report::{self, Diagnostic, FileReport};
 use crate::syntax::{self, SyntaxError};
-use crate::{diff, display_path, lint, printable};
+use crate::{diff, display_path, lint, printable, unsafe_char};
 use std::io::Write;
 use std::path::Path;
 /// `--output-format`: report lines as text or as GitHub Actions workflow commands, or one
@@ -106,7 +106,7 @@ pub fn patch_for(path: &Path, old: &str, new: &str) -> String {
     };
     if name
         .chars()
-        .any(|c| c.is_control() || c == '"' || c == '\\')
+        .any(|c| unsafe_char(c) || c == '"' || c == '\\')
     {
         return withheld();
     }
@@ -223,6 +223,12 @@ mod tests {
             "a\\n::set-env name=X::y\\r"
         );
         assert_eq!(printable("plain é"), "plain é");
+        // #310: text that reads in another order; an emoji's joiner stays
+        assert_eq!(
+            printable("a\u{202e}b\u{2066}c\u{2028}"),
+            "a\\u{202e}b\\u{2066}c\\u{2028}"
+        );
+        assert_eq!(printable("👩\u{200d}💻"), "👩\u{200d}💻");
     }
 
     #[test]
