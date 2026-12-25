@@ -145,7 +145,7 @@ pub fn chars_before(prefix: &str, row: usize) -> usize {
 
 /// A character no message prints as it is: a control character, or one that reorders or breaks
 /// the text around it (the bidi controls and marks, U+2028 and U+2029), which can make a file
-/// name read as another. Zero-width joiners stay: emoji and several scripts need them.
+/// name read as another. Zero-width characters stay: emoji and several scripts need them.
 pub fn unsafe_char(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

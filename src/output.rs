@@ -88,19 +88,20 @@ pub fn print_raw(s: &str) {
 /// A patch has to print the file name and content as they are, so it is withheld when
 /// either could act on a terminal, a CI log or the patch itself:
 /// - the name goes into the `---` / `+++` headers before anything else is looked at: any
-///   control character there (a line break would start a header of its own, naming
+///   `unsafe_char` there (a line break would start a header of its own, naming
 ///   another file), or a `"` or `\`, which git would quote, withholds it;
 /// - the patch is then scanned as a whole, not line by line (splitting into lines would
 ///   hide a CR): no control character but a tab, a line feed, and a CR right before a line
 ///   feed (CR LF files diff as they are; that CR ends a line, so nothing can follow it on
-///   that line); no `##[` anywhere; no line starting `::` after leading whitespace.
+///   that line); no bidi embedding, override or isolate, which reorder the code shown (the
+///   marks U+200E and U+200F are common in right-to-left text); no `##[` anywhere; no line starting `::` after leading whitespace.
 ///
 /// `git apply` and `patch` skip a `#` line between files, so the rest still applies.
 pub fn patch_for(path: &Path, old: &str, new: &str) -> String {
     let name = display_path(path);
     let withheld = || {
         format!(
-            "# groovyfmt: {}: diff not shown, as the file name or a changed line holds a control character or a CI workflow command\n",
+            "# groovyfmt: {}: diff not shown, as the file name or a changed line holds a control character, a text direction control or a CI workflow command\n",
             shown(path)
         )
     };
@@ -114,7 +115,8 @@ pub fn patch_for(path: &Path, old: &str, new: &str) -> String {
     let mut chars = patch.chars().peekable();
     while let Some(c) = chars.next() {
         let crlf = c == '\r' && chars.peek() == Some(&'\n');
-        if c.is_control() && !matches!(c, '\t' | '\n') && !crlf {
+        let reorders = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if reorders || (c.is_control() && !matches!(c, '\t' | '\n') && !crlf) {
             return withheld();
         }
     }
@@ -305,6 +307,15 @@ mod tests {
             );
         }
         // a leading `::` in a name lands after `--- a/`, never at a line start
+        // #310: text shown in another order; a right-to-left mark in the code is common
+        assert!(withheld("a\u{202e}b.groovy"));
+        let code = |c: char| {
+            let old = format!("x = 1  // {c}\n");
+            patch_for(Path::new("A.groovy"), &old, &old.replace("  ", " "))
+        };
+        assert!(code('\u{202e}').starts_with("# groovyfmt: "));
+        assert!(code('\u{2066}').starts_with("# groovyfmt: "));
+        assert!(code('\u{200f}').starts_with("--- a/A.groovy"));
         let p = patch_for(Path::new("::warning::x.groovy"), UGLY, PRETTY);
         assert!(p.starts_with("--- a/::warning::x.groovy\n"), "{p}");
         assert!(p.split('\n').all(|l| !l.trim_start().starts_with("::")));

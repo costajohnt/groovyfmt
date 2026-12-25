@@ -5,11 +5,11 @@
 ### Fixed
 
 - GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
-- Text from a repository can no longer act on a terminal, a CI log or a report. ([#310](https://github.com/costajohnt/groovyfmt/issues/310))
+- Four gaps in how groovyfmt treats a repository it doesn't trust. ([#310](https://github.com/costajohnt/groovyfmt/issues/310))
   - The warning about an unknown lint rule escapes the rule's name, as every other message does.
-  - Bidirectional text controls and U+2028/2029 in file names and messages are escaped.
+  - Bidirectional text controls and U+2028/2029 in file names and messages are escaped, and `--diff` withholds a patch whose code holds one that reorders text.
   - A SARIF message can't hold a link from quoted source.
-  - `--changed-since` doesn't run a `core.fsmonitor` command from the repository's git config.
+  - `--changed-since` doesn't run the repository's `core.fsmonitor` command or git hooks.
 
 ## 0.32.1 (2026-12-23)
 

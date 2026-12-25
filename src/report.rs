@@ -255,6 +255,21 @@ mod tests {
         );
         let plain = "The [a.B] import is never referenced";
         assert_eq!(sarif_text(plain), plain);
+        let file = FileReport {
+            path: "A".into(),
+            status: "violations",
+            reason: None,
+            diagnostics: vec![Diagnostic {
+                rule: "DeadCode",
+                message: "[a](b)".into(),
+                line: 1,
+                col: 1,
+                end_line: 1,
+                end_col: 2,
+                fixable: false,
+            }],
+        };
+        assert!(sarif(&[file], "1").contains(r#""text":"[a] (b)""#));
     }
 
     #[test]
