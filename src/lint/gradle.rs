@@ -854,6 +854,7 @@ fn convention_read<'a>(
     n: Node<'a>,
 ) -> Option<(Node<'a>, &'a str, &'static str, u32)> {
     let is = |p: Node, field: &str| p.child_by_field_name(field) == Some(n);
+    let known = |name: &str| READS.iter().any(|r| r.0 == name);
     let p = n.parent()?;
     let name = match n.kind() {
         // `project.libsDir`, not `project.libsDir = x` (a set, `convention`) or a call
@@ -871,14 +872,16 @@ fn convention_read<'a>(
             let mut path = text(n, src).trim_start_matches('$').split('.');
             match (path.next()?, path.next()) {
                 ("project", Some(f)) if !shadowed(src, n, "project") => f,
-                (x, _) if project_scope(src, n) => x,
+                (x, _) if known(x) && project_scope(src, n) => x,
                 _ => return None,
             }
         }
+        // the name first: the scope is a climb to the root, from every name in the script
         "identifier"
-            if !["field", "function", "left", "key", "receiver", "name"]
-                .iter()
-                .any(|f| is(p, f))
+            if known(text(n, src))
+                && !["field", "function", "left", "key", "receiver", "name"]
+                    .iter()
+                    .any(|f| is(p, f))
                 && !(p.kind() == "expression_statement"
                     && call(p, src).is_some_and(|c| !c.args.is_empty()))
                 && !matches!(p.kind(), "closure_parameter" | "formal_parameter")
@@ -1430,9 +1433,10 @@ fn idea_test_dirs<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> {
             text(n.child_by_field_name("field")?, src)
         }
         "identifier"
-            if !["field", "function", "key", "name"]
-                .iter()
-                .any(|f| p.child_by_field_name(f) == Some(n))
+            if matches!(text(n, src), "testSourceDirs" | "testResourceDirs")
+                && !["field", "function", "key", "name"]
+                    .iter()
+                    .any(|f| p.child_by_field_name(f) == Some(n))
                 && owners(n, src).take(2).eq(["module", "idea"]) =>
         {
             text(n, src)
