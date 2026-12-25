@@ -42,7 +42,7 @@ jobs:
           node-version: 22
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "*-{linux-musl,apple-darwin,pc-windows-gnu}"
+          pattern: "{x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-gnu}"
           merge-multiple: true
           path: ${{ runner.temp }}/archives
       # No install scripts: esbuild runs through its JS shim without its postinstall.
@@ -73,7 +73,7 @@ jobs:
       # artifact can land in the release.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "*-{linux-musl,apple-darwin,pc-windows-gnu}"
+          pattern: "{x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-gnu}"
           merge-multiple: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -124,7 +124,7 @@ jobs:
           java-version: 21.0.13
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "*-{linux-musl,apple-darwin,pc-windows-gnu}"
+          pattern: "{x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-gnu}"
           merge-multiple: true
           path: ${{ runner.temp }}/archives
       # Dependency verification is on: gradle/verification-metadata.xml checks every download.
@@ -253,7 +253,7 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "*-{linux-musl,apple-darwin,pc-windows-gnu}"
+          pattern: "{x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-gnu}"
           merge-multiple: true
           path: archives
       - run: node npm/build.mjs "$GITHUB_REF_NAME" archives
@@ -289,7 +289,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "*-linux-musl"
+          pattern: "{x86_64-unknown-linux-musl,aarch64-unknown-linux-musl}"
           merge-multiple: true
           path: archives
       - name: Build and push

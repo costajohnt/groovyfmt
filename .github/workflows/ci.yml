@@ -41,13 +41,16 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Format and lint our own fixtures
+      - name: Smoke test
         run: |
           cargo build --release --locked
           printf 'class A {\ndef f() {\nprintln 1\n}\n}\n' > /tmp/A.groovy
           ./target/release/groovyfmt --check /tmp/A.groovy && exit 1 || true
           ./target/release/groovyfmt /tmp/A.groovy
           ./target/release/groovyfmt --check /tmp/A.groovy
+      # What `cargo publish` uploads is Cargo.toml's `include` list, not this tree: build that.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo package --locked
 
   msrv:
     # Keep in step with rust-version in Cargo.toml.
@@ -109,6 +112,14 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
           CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
         run: cargo build --release --locked --target "$TARGET"
+      # The only run of the `cfg(windows)` tests: no Windows runner.
+      - name: Tests under Wine
+        if: contains(matrix.target, 'windows')
+        env:
+          CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER: ${{ github.workspace }}/scripts/wine-run.sh
+          WINEPREFIX: ${{ runner.temp }}/wine
+        run: cargo test --locked --target "$TARGET"
       - name: Smoke test
         shell: bash
         run: |
@@ -166,9 +177,12 @@ jobs:
   # The VS Code extension (editors/vscode/): lint, unit tests, an integration test in
   # VS Code against this commit's groovyfmt, and a .vsix to try out. That .vsix carries no
   # release checksums, so it never downloads groovyfmt; release.yml packages the release
-  # .vsix from the archives its own run built, so this one isn't uploaded for a tag.
+  # .vsix from the archives its own run built. Skipped for a tag, whose commit is on main and
+  # was tested there: this job runs npm packages and VS Code, and a tag's run holds the
+  # archives the release is made from.
   vscode:
     name: vscode extension
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -191,7 +205,8 @@ jobs:
       - name: Build groovyfmt for the integration test
         working-directory: .
         run: cargo build --release --locked
-      - run: npm ci --no-audit --no-fund
+      # No install scripts, as in release.yml.
+      - run: npm ci --no-audit --no-fund --ignore-scripts
       - run: npm run lint
       - run: npm run test:unit
       # No display on the runner: Electron's headless Ozone backend needs none. Two runs:
@@ -210,8 +225,7 @@ jobs:
           unzip -l "$vsix"
           # bundled: no node_modules in the package
           if unzip -l "$vsix" | grep -q node_modules; then exit 1; fi
-      - if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vscode-extension
           path: editors/vscode/groovyfmt-*.vsix
@@ -221,8 +235,8 @@ jobs:
   # plants binaries, and LSP4IJ's user-defined server), the Plugin Verifier against the IDEs
   # the plugin claims, and a plugin zip to try out. That zip carries no release checksums, so
   # it never downloads groovyfmt. Skipped for a tag: release.yml's jetbrains job tests and
-  # packages the release zip itself, after the release exists, so a failure in the plugin
-  # never holds back a release. Nothing is cached: the IDEs are several GB, and the Rust
+  # packages the release zip itself, before the release is made, so a failure there stops the
+  # release. The Plugin Verifier runs only here. Nothing is cached: the IDEs are several GB, and the Rust
   # caches would be evicted for them.
   jetbrains:
     name: jetbrains plugin
@@ -392,6 +406,11 @@ jobs:
           npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/prefix" \
             "$RUNNER_TEMP/groovyfmt-${tag#v}.tgz" "$RUNNER_TEMP/groovyfmt-$platform-${tag#v}.tgz"
           test "$("$RUNNER_TEMP/prefix/node_modules/.bin/groovyfmt" --version)" = "groovyfmt ${tag#v}"
+          # The launcher passes on the exit status: 1 for an unformatted file.
+          printf 'class A {\ndef f() {\nprintln 1\n}\n}\n' > "$RUNNER_TEMP/A.groovy"
+          status=0
+          "$RUNNER_TEMP/prefix/node_modules/.bin/groovyfmt" --check "$RUNNER_TEMP/A.groovy" || status=$?
+          test "$status" -eq 1
           # A checksum mismatch must stop the build.
           printf '%064d  x\n' 0 > "$archives/groovyfmt-$tag-x86_64-apple-darwin.tar.gz.sha256"
           if node npm/build.mjs "$tag" "$archives"; then exit 1; fi
