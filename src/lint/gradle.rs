@@ -1824,8 +1824,8 @@ fn plain_list(src: &str, args: &[Node]) -> bool {
 /// without a closure or a named argument, all on one line, each starting with a letter, `_`
 /// or a quote. Anything else first would read differently without the parentheses: `[`
 /// as an index (`implementation [0, 1].first()`), `(` as the call's own arguments, `-` as a
-/// subtraction, `/` as a division. A capitalized name must have a string first: `Impl foo`
-/// declares a variable `foo` of type `Impl` (#308). `fix::check` also parses the result to
+/// subtraction, `/` as a division. After a capitalized name, `Impl foo`
+/// declares a variable, `Impl foo()` a method, and Groovy 2.5 rejects `Impl 'a', 'b'` (#308). `fix::check` also parses the result to
 /// be sure.
 fn parentheses(src: &str, c: &Call, v: &mut Vec<Violation>) {
     let Some(e) = c.node.named_child(0).filter(|e| {
@@ -1848,7 +1848,12 @@ fn parentheses(src: &str, c: &Call, v: &mut Vec<Violation>) {
             _ => false,
         } && text(*a, src)
             .starts_with(|ch: char| ch.is_ascii_alphabetic() || matches!(ch, '_' | '\'' | '"')))
-        && (!c.name.starts_with(char::is_uppercase) || first.kind() == "string_literal")
+        && (!c.name.starts_with(char::is_uppercase)
+            || (c.args.len() == 1
+                && first.kind() != "identifier"
+                && first
+                    .child_by_field_name("function")
+                    .is_none_or(|f| f.kind() != "identifier")))
         && plain_list(src, &c.args)
         && src[list.start_byte() + 1..first.start_byte()]
             .trim()
@@ -2066,8 +2071,8 @@ fn shadowed(src: &str, s: Node, name: &str) -> bool {
     })
 }
 
-/// Whether the script `s` is in declares a method `name`: then `version x` calls that method,
-/// and `version = x` would not (#308).
+/// Whether the script `s` is in declares a method `name` with a parameter: then `version x`
+/// calls that method, and `version = x` would not (#308).
 fn own_method(src: &str, s: Node, name: &str) -> bool {
     let Some(root) = std::iter::successors(Some(s), |n| n.parent()).last() else {
         return false;
@@ -2076,7 +2081,9 @@ fn own_method(src: &str, s: Node, name: &str) -> bool {
     root.named_children(&mut c).any(|m| {
         m.kind() == "method_declaration"
             && m.child_by_field_name("name")
-                .is_some_and(|n| text(n, src) == name)
+                .is_some_and(|n| text(n, src).trim_matches(['\'', '"']) == name)
+            && m.child_by_field_name("parameters")
+                .is_some_and(|p| p.named_child_count() > 0)
     })
 }
 
@@ -3144,6 +3151,7 @@ println new a.util.XmlSlurper()
             // #308: a call of the script's own method
             "def version(v) { println v }\nversion '1.0'\n",
             "version '1.0'\nvoid version(String v) { }\n",
+            "def 'version'(v) { println v }\nversion '1.0'\n",
         ] {
             assert_eq!(rules("build.gradle", src), vec![], "{src}");
             assert_eq!(fixed("build.gradle", None, src), src, "{src}");
@@ -3175,6 +3183,11 @@ println new a.util.XmlSlurper()
                 "description = 'x' \\\n  + 'y'\n",
             ),
             ("version x\n", "version = x\n"),
+            // a method that takes no argument isn't the one called
+            (
+                "def version() { 'a' }\nversion '1'\n",
+                "def version() { 'a' }\nversion = '1'\n",
+            ),
         ] {
             assert_eq!(fixed("build.gradle", None, src), out, "{src}");
         }
@@ -3225,9 +3238,13 @@ println new a.util.XmlSlurper()
         assert_eq!(
             rules(
                 "build.gradle",
-                "dependencies {\n    Impl(foo)\n    Impl(foo())\n    Impl('a:b:1')\n}\n"
+                "dependencies {\n    Impl(foo)\n    Impl(foo())\n    Impl('a:b:1', 'c:d:2')\n    Impl('a:b:1')\n    Impl(libs.foo)\n    Impl(libs.foo())\n}\n"
             ),
-            vec![("GradleDependencyParentheses", 4)]
+            vec![
+                ("GradleDependencyParentheses", 5),
+                ("GradleDependencyParentheses", 6),
+                ("GradleDependencyParentheses", 7),
+            ]
         );
         // a closure after it, a list or a negative first, several lines, a comment, a call
         // that isn't a configuration; map keys the string can't carry here, values that

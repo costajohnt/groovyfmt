@@ -531,7 +531,9 @@ pub(crate) fn joins_declaration(src: &str, a: Node, b: Node) -> bool {
             let mut c = a.walk();
             let mut parts = a
                 .named_children(&mut c)
-                .filter(|n| !n.kind().contains("comment") && n.kind() != "annotation");
+                .filter(|n| !n.kind().contains("comment") && n.kind() != "annotation")
+                // a field's `var` is a type to the grammar
+                .filter(|n| text(*n, src) != "var");
             match (parts.next(), parts.next()) {
                 (Some(d), None)
                     if d.kind() == "variable_declarator"
@@ -565,16 +567,28 @@ pub(crate) fn joins_declaration(src: &str, a: Node, b: Node) -> bool {
         && t.rsplit('.')
             .next()
             .is_some_and(|p| p.trim().starts_with(char::is_uppercase));
-    let call = text(b, src);
-    let name = match call.chars().next() {
-        Some(q @ ('\'' | '"')) => call[1..].find(q).map_or(call.len(), |i| i + 2),
-        _ => call.find(|c| !ident(c)).unwrap_or(call.len()),
-    };
-    typed
-        && name > 0
-        && call[name..]
-            .trim_start_matches([' ', '\t'])
-            .starts_with('(')
+    typed && calls_by_name(src, b)
+}
+
+/// Whether `b` starts with a name, plain or any kind of string, and then a `(`, with only
+/// blanks and comments between: `bar()`, `'bar' (x)`, `bar /* c */ ()`; not `a.b()`,
+/// `int f()`, `static f()` or `(a)()`.
+fn calls_by_name(src: &str, b: Node) -> bool {
+    let mut name = b;
+    while !name.kind().contains("string")
+        && name.kind() != "quoted_identifier"
+        && let Some(c) = name.child(0)
+    {
+        name = c;
+    }
+    if !text(name, src).starts_with(|c| java_part(c) || matches!(c, '$' | '\'' | '"' | '/')) {
+        return false;
+    }
+    let mut rest = src[name.end_byte()..].trim_start_matches([' ', '\t']);
+    while let Some((_, after)) = rest.strip_prefix("/*").and_then(|r| r.split_once("*/")) {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    rest.starts_with('(')
 }
 
 /// EmptyCatchBlock, with CodeNarc's default exemption for `ignore` / `ignored` parameter names.

@@ -41,7 +41,7 @@ pub(super) const RULES: &[Rule] = &[
         name: "EqualsOverloaded",
         default: true,
         description: "an equals method whose one parameter is typed other than Object, so it overloads equals instead of overriding it",
-        why: "`equals(Point p)` is a new method, not an override: collections and maps, and `==` with anything but a `Point`, still call `equals(Object)` and never see it.",
+        why: "`equals(Point p)` is a new method, not an override: `contains`, map and set lookups, and `==` with anything but a `Point`, still call `equals(Object)` and never see it.",
         bad: "class Point {\n    int x\n    boolean equals(Point p) { p.x == x }\n    int hashCode() { x }\n}",
         good: "class Point {\n    int x\n    boolean equals(Object o) { o instanceof Point && o.x == x }\n    int hashCode() { x }\n}",
         fixable: false,
@@ -1489,7 +1489,7 @@ fn method(src: &str, m: Node, v: &mut Vec<Violation>) {
     {
         v.push(at_name(
             "EqualsOverloaded",
-            "This equals() takes a typed parameter, so it overloads equals instead of overriding it, and collections and maps ignore it; declare equals(Object)".into(),
+            "This equals() takes a typed parameter, so it overloads equals instead of overriding it, and contains and map or set lookups ignore it; declare equals(Object)".into(),
         ));
     }
     let lower = name.to_ascii_lowercase();

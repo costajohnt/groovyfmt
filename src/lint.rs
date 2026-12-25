@@ -851,6 +851,13 @@ mod tests {
             "class S {\n  private FOO;\n\n  S() { }\n}\n",
             "class S {\n  @Deprecated FOO;\n  S() { }\n}\n",
             "class S {\n  static FOO; // c\n  /* d */ S() { }\n}\n",
+            "class S {\n  static var FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO;\n  S /* c */ () { }\n}\n",
+            "FOO;\nbar /* c */ () { 1 }\n",
+            "def FOO;\n$/bar/$() { 1 }\n",
+            "def FOO;\n/bar/()\n",
+            "def FOO;\n'''bar'''()\n",
+            "def FOO;\n'it\\'s'()\n",
         ] {
             assert_eq!(semis(src), 0, "{src:?}");
         }
