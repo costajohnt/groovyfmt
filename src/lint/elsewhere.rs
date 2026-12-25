@@ -234,7 +234,11 @@ fn classes_of(root: &Path, fixed: Option<Config>) -> Classes {
         }
         Ok(classes)
     });
-    for (name, sups) in found.into_iter().flatten().flatten() {
+    // a file that made the scan panic: no classes, rather than an answer from some of them
+    let Ok(found) = found.into_iter().collect::<Result<Vec<_>, _>>() else {
+        return classes;
+    };
+    for (name, sups) in found.into_iter().flatten() {
         classes.entry(name).or_default().extend(sups);
     }
     classes
@@ -283,6 +287,8 @@ impl Index {
             });
             for (i, words) in found.into_iter().enumerate() {
                 let i = u32::try_from(c * CHUNK + i).unwrap_or(u32::MAX - 1);
+                // a file that made the scan panic may use any name, as past a cap
+                idx.capped |= words.is_err();
                 for (w, kind) in words.into_iter().flatten() {
                     idx.words.entry(w).or_default().push((i, kind));
                 }
@@ -499,6 +505,9 @@ mod tests {
         };
         assert_eq!(scanned(""), (1, true));
         assert_eq!(scanned(&format!("[lint]\n{off}")), (0, false));
+        // which judges `groovyfmt-ignore SpockUnassertedCondition` with the rule off
+        let config = format!("[lint]\nUnusedSuppression = true\n{off}");
+        assert_eq!(scanned(&config), (1, false));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
