@@ -7,17 +7,17 @@ groovyfmt only touches files it can parse.
 
 ## What still fails
 
+The counts on this page predate the latest grammar fixes, so a few of these files may parse by now.
+
 Of the 85 corpus files still skipped, 80 aren't Groovy source:
 
 - 70 Grails, Gradle and CodeNarc templates with `@artifact.package@`, `<% %>` or `${className}` placeholders
 - 9 Spock AST snapshots
 - 1 deliberately broken groovydoc fixture
 
-The other 5 use forms the grammar doesn't parse yet:
+The rest use forms the grammar doesn't parse yet, such as:
 
 - Groovy 5 list patterns (`case [var only] ->`) and map destructuring (`def (from: a, to: b) = r`)
-- a guard whose last operand is a bare name before `->`
-- a multiple assignment and comma-separated updates in a `for` header
 - a spread first command argument (`bridgedClasses *list, 'x'`)
 
 One Groovy 2.4 form is left out on purpose: a declaration as an argument, `new StringReader(String s = 'abc')` or `foo(String s = 'abc')`. Groovy 3 and 4 reject the first, and their grammars read the second as a command call, `foo(String(s = 'abc'))`, so reading it as a declaration would be wrong there. A file with either is skipped; declaring the variable on its own line before the call works in every version.
