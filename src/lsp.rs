@@ -16,10 +16,11 @@ use crate::format::{Outcome, format};
 use crate::json::{self, Value};
 use crate::report::string as js;
 use crate::{MAX_FILE_BYTES, lint, syntax};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
 
 /// A message body larger than this is skipped unread. A 10 MB document escaped as JSON fits.
 const MAX_MESSAGE: usize = 64 << 20;
@@ -579,7 +580,9 @@ impl Server {
         Ok(format!("[{}]", out.join(",")))
     }
 
-    fn open(&mut self, uri: &str, text: String, version: &Value) {
+    /// `quiet`: a newer text of the document is waiting, so this one's diagnostics would be
+    /// replaced at once, and aren't worked out.
+    fn open(&mut self, uri: &str, text: String, version: &Value, quiet: bool) {
         let Some(path) = uri_path(uri) else {
             return;
         };
@@ -595,7 +598,9 @@ impl Server {
                 version,
             },
         );
-        self.publish(uri);
+        if !quiet {
+            self.publish(uri);
+        }
     }
 
     fn initialize(&mut self, params: &Value) -> Reply {
@@ -640,7 +645,8 @@ impl Server {
         }
     }
 
-    fn notification(&mut self, method: &str, params: &Value) {
+    /// `replaced`: a later change of the same document is already waiting.
+    fn notification(&mut self, method: &str, params: &Value, replaced: bool) {
         if !self.initialized || self.shutdown {
             return;
         }
@@ -654,7 +660,7 @@ impl Server {
             "textDocument/didOpen" => {
                 let td = params.get("textDocument");
                 if let Some(text) = td.get("text").str() {
-                    self.open(&uri, text.to_string(), td.get("version"));
+                    self.open(&uri, text.to_string(), td.get("version"), false);
                 }
             }
             "textDocument/didChange" => {
@@ -664,7 +670,8 @@ impl Server {
                 match params.get("contentChanges").arr().last() {
                     Some(c) if c.get("range").is_null() && c.get("text").str().is_some() => {
                         let text = c.get("text").str().unwrap_or("").to_string();
-                        self.open(&uri, text, params.get("textDocument").get("version"));
+                        let version = params.get("textDocument").get("version");
+                        self.open(&uri, text, version, replaced);
                     }
                     _ => {
                         self.docs.remove(&uri);
@@ -714,6 +721,55 @@ fn respond(id: &str, reply: Reply) {
     });
 }
 
+/// A message, or what came instead of one.
+enum Incoming {
+    Message(Value),
+    /// A body that isn't JSON, and why.
+    Unreadable(String),
+    TooLarge,
+    /// The end of input, or the broken framing after which nothing more can be read.
+    End(Option<String>),
+}
+
+/// Messages waiting to be handled: read ahead on a thread of their own, so a change can be
+/// seen to be out of date. A client that sends more waits for the server, as on a pipe.
+const READ_AHEAD: usize = 64;
+
+/// Read messages from stdin until the end of input.
+fn read_ahead() -> Receiver<Incoming> {
+    let (tx, rx) = sync_channel(READ_AHEAD);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        loop {
+            let next = match read_frame(&mut input) {
+                Ok(Some(Frame::Body(body))) => match std::str::from_utf8(&body)
+                    .map_err(|e| e.to_string())
+                    .and_then(json::parse)
+                {
+                    Ok(m) => Incoming::Message(m),
+                    Err(e) => Incoming::Unreadable(e),
+                },
+                Ok(Some(Frame::TooLarge)) => Incoming::TooLarge,
+                Ok(None) => Incoming::End(None),
+                Err(e) => Incoming::End(Some(e)),
+            };
+            let end = matches!(next, Incoming::End(_));
+            if tx.send(next).is_err() || end {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Whether `later` is a change of the document `params` (of a change) names.
+fn changes_same(later: &Incoming, params: &Value) -> bool {
+    let uri = |p: &Value| p.get("textDocument").get("uri").str().map(str::to_string);
+    matches!(later, Incoming::Message(m)
+        if m.get("method").str() == Some("textDocument/didChange")
+            && uri(m.get("params")) == uri(params))
+}
+
 /// Serve until `exit` or the end of input: exit status 0 after `shutdown`, else 1.
 pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
     let mut s = Server {
@@ -725,27 +781,27 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
         utf8: false,
         docs: HashMap::new(),
     };
-    let mut input = std::io::stdin().lock();
+    let input = read_ahead();
+    let mut waiting: VecDeque<Incoming> = VecDeque::new();
     loop {
-        let body = match read_frame(&mut input) {
-            Ok(Some(Frame::Body(b))) => b,
-            Ok(Some(Frame::TooLarge)) => {
+        // the reader ends its thread only after an `End`
+        let next = waiting
+            .pop_front()
+            .or_else(|| input.recv().ok())
+            .unwrap_or(Incoming::End(None));
+        let msg = match next {
+            Incoming::Message(m) => m,
+            Incoming::TooLarge => {
                 log(&format!("skipped a message over {MAX_MESSAGE} bytes"));
                 s.forget_all();
                 continue;
             }
-            Ok(None) => return i32::from(!s.shutdown),
-            Err(e) => {
+            Incoming::End(None) => return i32::from(!s.shutdown),
+            Incoming::End(Some(e)) => {
                 log(&e);
                 return 1;
             }
-        };
-        let msg = match std::str::from_utf8(&body)
-            .map_err(|e| e.to_string())
-            .and_then(json::parse)
-        {
-            Ok(m) => m,
-            Err(e) => {
+            Incoming::Unreadable(e) => {
                 log(&format!("unreadable message: {e}"));
                 s.forget_all();
                 respond("null", Err((PARSE_ERROR, e)));
@@ -775,11 +831,18 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
             return i32::from(!s.shutdown);
         }
         let params = msg.get("params");
+        while waiting.len() < READ_AHEAD
+            && let Ok(later) = input.try_recv()
+        {
+            waiting.push_back(later);
+        }
+        let replaced = method == "textDocument/didChange"
+            && waiting.iter().any(|later| changes_same(later, params));
         // a bug in formatting or linting one document fails that request, not the server
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &id {
             Some(_) => Some(s.request(method, params)),
             None => {
-                s.notification(method, params);
+                s.notification(method, params, replaced);
                 None
             }
         }));
