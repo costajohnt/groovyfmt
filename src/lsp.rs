@@ -17,10 +17,11 @@ use crate::format::{Outcome, format};
 use crate::json::{self, Value};
 use crate::report::string as js;
 use crate::{MAX_FILE_BYTES, lint, syntax};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
 
 /// A message body larger than this is skipped unread. A 10 MB document escaped as JSON fits.
 const MAX_MESSAGE: usize = 64 << 20;
@@ -578,7 +579,9 @@ impl Server {
         Ok(format!("[{}]", out.join(",")))
     }
 
-    fn open(&mut self, uri: &str, text: String, version: &Value) {
+    /// `quiet`: a newer change of the document is waiting, whose diagnostics replace this
+    /// one's, so they aren't worked out.
+    fn open(&mut self, uri: &str, text: String, version: &Value, quiet: bool) {
         let Some(path) = uri_path(uri) else {
             return;
         };
@@ -594,7 +597,9 @@ impl Server {
                 version,
             },
         );
-        self.publish(uri);
+        if !quiet {
+            self.publish(uri);
+        }
     }
 
     fn initialize(&mut self, params: &Value) -> Reply {
@@ -639,7 +644,8 @@ impl Server {
         }
     }
 
-    fn notification(&mut self, method: &str, params: &Value) {
+    /// `replaced`: a later change of the same document is already waiting.
+    fn notification(&mut self, method: &str, params: &Value, replaced: bool) {
         if !self.initialized || self.shutdown {
             return;
         }
@@ -653,7 +659,7 @@ impl Server {
             "textDocument/didOpen" => {
                 let td = params.get("textDocument");
                 if let Some(text) = td.get("text").str() {
-                    self.open(&uri, text.to_string(), td.get("version"));
+                    self.open(&uri, text.to_string(), td.get("version"), false);
                 }
             }
             "textDocument/didChange" => {
@@ -663,7 +669,8 @@ impl Server {
                 match params.get("contentChanges").arr().last() {
                     Some(c) if c.get("range").is_null() && c.get("text").str().is_some() => {
                         let text = c.get("text").str().unwrap_or("").to_string();
-                        self.open(&uri, text, params.get("textDocument").get("version"));
+                        let version = params.get("textDocument").get("version");
+                        self.open(&uri, text, version, replaced);
                     }
                     _ => {
                         self.docs.remove(&uri);
@@ -713,6 +720,66 @@ fn respond(id: &str, reply: Reply) {
     });
 }
 
+/// A message, or what came instead of one.
+enum Incoming {
+    Message(Value),
+    /// A body that isn't JSON, and why.
+    Unreadable(String),
+    TooLarge,
+    /// The end of input, or the broken framing after which nothing more can be read.
+    End(Option<String>),
+}
+
+/// Messages read ahead, on a thread of their own, so a change can be seen to be out of date:
+/// this many in the channel and as many in `run`'s queue. A client that sends more waits, as
+/// on a pipe. Few, since each may hold a whole document.
+const READ_AHEAD: usize = 16;
+
+/// Read messages from stdin until the end of input.
+fn read_ahead() -> Receiver<Incoming> {
+    let (tx, rx) = sync_channel(READ_AHEAD);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        loop {
+            let next = match read_frame(&mut input) {
+                Ok(Some(Frame::Body(body))) => match std::str::from_utf8(&body)
+                    .map_err(|e| e.to_string())
+                    .and_then(json::parse)
+                {
+                    Ok(m) => Incoming::Message(m),
+                    Err(e) => Incoming::Unreadable(e),
+                },
+                Ok(Some(Frame::TooLarge)) => Incoming::TooLarge,
+                Ok(None) => Incoming::End(None),
+                Err(e) => Incoming::End(Some(e)),
+            };
+            let end = matches!(next, Incoming::End(_));
+            if tx.send(next).is_err() || end {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Whether a later change of the document that `params` (of a change) names is in `waiting`,
+/// before the session ends.
+fn replaced(waiting: &VecDeque<Incoming>, params: &Value) -> bool {
+    let uri = |p: &Value| p.get("textDocument").get("uri").str().map(str::to_string);
+    let messages = waiting.iter().filter_map(|m| match m {
+        Incoming::Message(m) => Some(m),
+        _ => None,
+    });
+    messages
+        .take_while(|m| !matches!(m.get("method").str(), Some("shutdown" | "exit")))
+        // with an id it is a request, which is refused
+        .any(|m| {
+            m.get("method").str() == Some("textDocument/didChange")
+                && m.get("id").is_null()
+                && uri(m.get("params")) == uri(params)
+        })
+}
+
 /// Serve until `exit` or the end of input: exit status 0 after `shutdown`, else 1.
 pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
     let mut s = Server {
@@ -724,27 +791,27 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
         utf8: false,
         docs: HashMap::new(),
     };
-    let mut input = std::io::stdin().lock();
+    let input = read_ahead();
+    let mut waiting: VecDeque<Incoming> = VecDeque::new();
     loop {
-        let body = match read_frame(&mut input) {
-            Ok(Some(Frame::Body(b))) => b,
-            Ok(Some(Frame::TooLarge)) => {
+        // the reader ends its thread only after an `End`
+        let next = waiting
+            .pop_front()
+            .or_else(|| input.recv().ok())
+            .unwrap_or(Incoming::End(None));
+        let msg = match next {
+            Incoming::Message(m) => m,
+            Incoming::TooLarge => {
                 log(&format!("skipped a message over {MAX_MESSAGE} bytes"));
                 s.forget_all();
                 continue;
             }
-            Ok(None) => return i32::from(!s.shutdown),
-            Err(e) => {
+            Incoming::End(None) => return i32::from(!s.shutdown),
+            Incoming::End(Some(e)) => {
                 log(&e);
                 return 1;
             }
-        };
-        let msg = match std::str::from_utf8(&body)
-            .map_err(|e| e.to_string())
-            .and_then(json::parse)
-        {
-            Ok(m) => m,
-            Err(e) => {
+            Incoming::Unreadable(e) => {
                 log(&format!("unreadable message: {e}"));
                 s.forget_all();
                 respond("null", Err((PARSE_ERROR, e)));
@@ -774,11 +841,17 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
             return i32::from(!s.shutdown);
         }
         let params = msg.get("params");
+        while waiting.len() < READ_AHEAD
+            && let Ok(later) = input.try_recv()
+        {
+            waiting.push_back(later);
+        }
+        let replaced = method == "textDocument/didChange" && replaced(&waiting, params);
         // a bug in formatting or linting one document fails that request, not the server
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &id {
             Some(_) => Some(s.request(method, params)),
             None => {
-                s.notification(method, params);
+                s.notification(method, params, replaced);
                 None
             }
         }));
@@ -822,6 +895,30 @@ mod tests {
 
     fn body(s: &str) -> Result<Option<Frame>, String> {
         Ok(Some(Frame::Body(s.as_bytes().to_vec())))
+    }
+
+    #[test]
+    fn only_a_later_change_of_the_document_replaces_one() {
+        let msg = |m: &str| Incoming::Message(json::parse(m).unwrap());
+        let change = |uri: &str, id: &str| {
+            msg(&format!(
+                r#"{{{id}"method":"textDocument/didChange","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+            ))
+        };
+        let params = json::parse(r#"{"textDocument":{"uri":"a"}}"#).unwrap();
+        let waiting = |ms: Vec<Incoming>| replaced(&ms.into(), &params);
+        assert!(!waiting(vec![]));
+        assert!(waiting(vec![
+            Incoming::TooLarge,
+            change("b", ""),
+            change("a", "")
+        ]));
+        assert!(!waiting(vec![change("b", "")]));
+        // a request, which stores nothing, and a change after the session's end
+        assert!(!waiting(vec![change("a", r#""id":5,"#)]));
+        let end = || msg(r#"{"id":9,"method":"shutdown"}"#);
+        assert!(!waiting(vec![end(), change("a", "")]));
+        assert!(waiting(vec![change("a", ""), end()]));
     }
 
     #[test]

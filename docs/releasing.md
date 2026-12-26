@@ -62,7 +62,7 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=$PWD/scripts/wine-run.sh cargo test --
 
 `gradle-plugin/` is a Gradle build of its own (Java, no runtime dependencies). Its version is read from `Cargo.toml`, so a release tag publishes the plugin at the tag's version, and by default it downloads that release. `./gradlew check` there runs the unit tests and the TestKit tests on the wrapper's Gradle and on the oldest supported one (`minGradle` in `build.gradle`); `scripts/ci-local.sh` runs it when a JDK 17+ is present. The wrapper jar is Gradle's own (its SHA-256 matches `https://services.gradle.org/distributions/gradle-<version>-wrapper.jar.sha256`) and `distributionSha256Sum` pins the distribution; to upgrade, run `./gradlew wrapper --gradle-version <v> --gradle-distribution-sha256-sum <sum>` with the sum from `https://services.gradle.org/distributions/gradle-<v>-bin.zip.sha256`.
 
-`publish-gradle-plugin` runs `./gradlew check publishPlugins` (`com.gradle.plugin-publish`). That needs, once:
+`test-gradle-plugin` runs the plugin's tests with no secrets, and `publish-gradle-plugin` then runs `./gradlew publishPlugins` (`com.gradle.plugin-publish`). That needs, once:
 
 1. The repository public. The plugin downloads release assets, and once published anyone can apply it; while the repository is private, only users with a token can.
 2. A Gradle Plugin Portal account (https://plugins.gradle.org, sign in with GitHub as `costajohnt`). Sign in with the GitHub account: an `io.github.costajohnt.*` id is approved automatically when the account is linked to that GitHub user, and goes to manual review otherwise. Done: the id was approved on the second submission, after the first was rejected for missing documentation (the plugin's `README.md` answers that).
@@ -71,7 +71,7 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=$PWD/scripts/wine-run.sh cargo test --
 
 The portal refuses a version it already has, so a rerun of an already published version fails at `publishPlugins`. To publish by hand instead: `cd gradle-plugin && GRADLE_PUBLISH_KEY=... GRADLE_PUBLISH_SECRET=... ./gradlew publishPlugins` from the tagged commit (`--validate-only` checks everything without uploading).
 
-The two secrets are set only for the job's one step, but that step runs the whole Gradle build, its plugins and the tests with them in the environment, so a compromised build dependency could read them. The follow-up is to build and test in a job without secrets and publish the prebuilt artifact in a separate step, as `publish-jetbrains` does.
+The two secrets are set only for the job's one step, but that step still builds the plugin with Gradle and its plugins, so a compromised build dependency could read them. The tests and their dependencies run in a job without them. The follow-up is to publish a prebuilt artifact, as `publish-jetbrains` does.
 
 ## VS Code extension
 
