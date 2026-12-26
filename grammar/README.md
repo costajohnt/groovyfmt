@@ -2,7 +2,7 @@
 
 The Groovy grammar groovyfmt parses with, copied by `scripts/update-grammar.sh` from
 [costajohnt/tree-sitter-groovy](https://github.com/costajohnt/tree-sitter-groovy) at commit
-`eeef8ae2681aad0aca5fc73adfc85d701aa0cfa1` (2026-12-23, branch `groovyfmt-base`). That fork is
+`e5e3b6645c11af46a310c3eb9a647b455a2a9c5e` (2026-12-25, branch `groovyfmt-base`). That fork is
 [dekobon/tree-sitter-groovy](https://github.com/dekobon/tree-sitter-groovy) (Elijah Zupancic)
 plus fixes made for groovyfmt; most of them are open as pull requests there. `REV` holds the
 same commit for scripts.

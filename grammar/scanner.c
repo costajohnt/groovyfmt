@@ -116,6 +116,25 @@ static inline bool is_operator_char(int32_t c) {
         || c == '|' || c == '^' || c == '=' || c == '!';
 }
 
+// The skippers below look ahead past a whole `{…}` or `(…)` to choose a
+// reading, and a scan that fails starts again at the next `{` or `(`: on
+// unbalanced input that is quadratic, and a GString's `${…}` nests by
+// recursion. A budget of steps bounds both; a scan that runs out answers
+// false, the caller's default reading.
+// ponytail: a fixed budget; a `pipeline { … }.with { }` whose body runs past it
+// reads as the pipeline block, as an unbalanced one does.
+#define SKIP_BUDGET 4000
+
+// Whether the scan may take one more step: not at the end of input and
+// budget left.
+static inline bool skip_step(TSLexer *lexer, unsigned *budget) {
+    if (lexer->eof(lexer) || *budget == 0) {
+        return false;
+    }
+    --*budget;
+    return true;
+}
+
 // `_command_operand`, with the lexer at an operator character after the name:
 // a binary operator (none that is a node of its own, an assignment or `/`,
 // which may start a comment), the rest of the line, and an `else` starting
@@ -143,10 +162,12 @@ static bool finish_command_operand(TSLexer *lexer) {
     if (!known || lexer->lookahead == '~') {
         return false;
     }
-    while (!lexer->eof(lexer) && lexer->lookahead != '\n') {
+    // Bounded: each operand on a long line would read the rest of it.
+    unsigned budget = SKIP_BUDGET;
+    while (lexer->lookahead != '\n' && skip_step(lexer, &budget)) {
         lexer->advance(lexer, false);
     }
-    if (!else_follows(lexer)) {
+    if (budget == 0 || !else_follows(lexer)) {
         return false;
     }
     lexer->result_symbol = COMMAND_OPERAND;
@@ -276,25 +297,6 @@ static inline void advance(TSLexer *lexer) {
 // A byte order mark counts too: a file may start with two of them.
 static inline bool is_whitespace(int32_t c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0xFEFF;
-}
-
-// The skippers below look ahead past a whole `{…}` or `(…)` to choose a
-// reading, and a scan that fails starts again at the next `{` or `(`: on
-// unbalanced input that is quadratic, and a GString's `${…}` nests by
-// recursion. A budget of steps bounds both; a scan that runs out answers
-// false, the caller's default reading.
-// ponytail: a fixed budget; a `pipeline { … }.with { }` whose body runs past it
-// reads as the pipeline block, as an unbalanced one does.
-#define SKIP_BUDGET 4000
-
-// Whether the scan may take one more step: not at the end of input and
-// budget left.
-static inline bool skip_step(TSLexer *lexer, unsigned *budget) {
-    if (lexer->eof(lexer) || *budget == 0) {
-        return false;
-    }
-    --*budget;
-    return true;
 }
 
 // Skips whitespace; true when a line ended in it.
