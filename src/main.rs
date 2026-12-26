@@ -1109,7 +1109,8 @@ fn stats(files: &[PathBuf], cfgs: &Configs) -> i32 {
         files.len(),
         bytes as f64 / 1e6
     ));
-    i32::from(nonidem > 0)
+    // nothing formatted or left as it was: a wrong directory, or a parser that reads nothing
+    i32::from(nonidem > 0 || unchanged + changed == 0)
 }
 
 /// Lines that differ between `src` and its formatted text `out`.

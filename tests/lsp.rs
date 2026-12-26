@@ -1077,3 +1077,35 @@ fn gradle_files_changed_on_disk_are_read_again() {
     srv.notify("exit", "null");
     srv.finish();
 }
+
+#[test]
+fn documents_and_messages_over_the_limits_are_left_alone() {
+    let d = Dir::new("limits");
+    let u = uri(&d.write("A.groovy", ""));
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    let doc = format!(
+        "{{\"textDocument\":{{\"uri\":{}}},\"options\":{{}}}}",
+        js(&u)
+    );
+    let messy = "import a.B\nclass A {\ndef f() {}\n}\n";
+    // a document over 10 MB, the largest file read: no diagnostics and no formatting
+    let big = format!("{messy}//{}\n", "x".repeat(10 * 1024 * 1024));
+    assert!(srv.open(&u, &big).is_empty());
+    assert!(srv.result("textDocument/formatting", &doc).arr().is_empty());
+    assert_eq!(srv.open(&u, messy).len(), 1);
+    assert!(!srv.result("textDocument/formatting", &doc).arr().is_empty());
+    // a message over 64 MB may have changed any document: all are forgotten, not guessed at
+    let len = (64 << 20) + 1;
+    srv.raw(format!("Content-Length: {len}\r\n\r\n").as_bytes());
+    srv.raw(&vec![b' '; len]);
+    assert!(srv.diagnostics(&u).is_empty());
+    assert!(srv.result("textDocument/formatting", &doc).arr().is_empty());
+    // until the client sends it again
+    assert_eq!(srv.open(&u, messy).len(), 1);
+    srv.result("shutdown", "null");
+    srv.notify("exit", "null");
+    let (status, err) = srv.finish();
+    assert_eq!(status, Some(0), "{err}");
+    assert!(err.contains("skipped a message over"), "{err}");
+}

@@ -51,6 +51,18 @@ jobs:
       # What `cargo publish` uploads is Cargo.toml's `include` list, not this tree: build that.
       - if: matrix.os == 'ubuntu-latest'
         run: cargo package --locked
+      # grammar/ is a copy: a change made in it would be lost at the next update.
+      - name: grammar/ is the commit in grammar/REV
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          fork=$RUNNER_TEMP/fork copy=$RUNNER_TEMP/copy
+          git init -q "$fork"
+          git -C "$fork" fetch -q --depth 1 https://github.com/costajohnt/tree-sitter-groovy "$(cat grammar/REV)"
+          mkdir "$copy"
+          git -C "$fork" archive FETCH_HEAD src/parser.c src/scanner.c src/node-types.json src/tree_sitter grammar.js LICENSE-APACHE LICENSE-MIT | tar -x -C "$copy"
+          mv "$copy"/src/* "$copy" && rmdir "$copy/src"
+          diff -r --exclude README.md --exclude REV "$copy" grammar
 
   msrv:
     # Keep in step with rust-version in Cargo.toml.

@@ -4597,6 +4597,9 @@ fn nothing_above_the_temp_dir_is_a_project() {
             "groovyfmt.toml",
             "settings.gradle",
             "settings.gradle.kts",
+            // the Gradle rules look for these up to the root, past a `.git`
+            "gradle.properties",
+            "gradle/wrapper/gradle-wrapper.properties",
         ] {
             assert!(
                 !dir.join(marker).exists(),
@@ -4895,4 +4898,22 @@ fn hard_links_to_one_file_are_linted_once() {
     assert_eq!(l.status.code(), Some(1), "{}", stderr(&l));
     assert!(stdout(&l).contains("a.groovy:"), "{}", stdout(&l));
     assert!(!stdout(&l).contains("b.groovy"), "{}", stdout(&l));
+}
+
+#[test]
+fn stats_fails_when_it_reads_nothing() {
+    let d = Dir::new("stats");
+    let o = run(&d.0, &["--stats"], None);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    d.write("A.groovy", "def x = {\n");
+    let o = run(&d.0, &["--stats"], None);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    d.write("B.groovy", "x = 1\n");
+    let o = run(&d.0, &["--stats"], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    assert!(
+        stdout(&o).contains("files=2 unchanged=1 formatted=0"),
+        "{}",
+        stdout(&o)
+    );
 }

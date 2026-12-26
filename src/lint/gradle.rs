@@ -3328,16 +3328,18 @@ println new a.util.XmlSlurper()
     #[test]
     fn fixes_only_where_the_report_fires() {
         // a configuration the build makes itself, a removed name outside dependencies
-        let src = "configurations { compile; testCompile }\ndependencies {\n    compile 'a:b:1'\n    testCompile 'a:b:1'\n}\ntask compile { }\n";
+        // (each with the Java plugin, without which none of these names is fixed)
+        let src = "apply plugin: 'java-library'\nconfigurations { compile; testCompile }\ndependencies {\n    compile 'a:b:1'\n    testCompile 'a:b:1'\n}\ntask compile { }\n";
         assert_eq!(fixed("build.gradle", Some("implementation"), src), src);
         // jcenter with a configuration block, or sharing its line, stays
         let src = "repositories {\n    jcenter { url 'x' }\n}\nrepositories { jcenter(); mavenCentral() }\n";
         assert_eq!(fixed("build.gradle", None, src), src);
         // a name that only starts with `compile`
-        let src = "configurations { compileX }\ndependencies {\n    compileX 'a:b:1'\n}\n";
+        let src = "apply plugin: 'java-library'\nconfigurations { compileX }\ndependencies {\n    compileX 'a:b:1'\n}\n";
         assert_eq!(fixed("build.gradle", Some("api"), src), src);
         // not a Gradle file
-        let src = "dependencies {\n    testCompile 'a:b:1'\n}\n";
+        let src = "apply plugin: 'java-library'\ndependencies {\n    testCompile 'a:b:1'\n}\n";
+        assert_ne!(fixed("build.gradle", None, src), src);
         assert_eq!(fixed("Build.groovy", None, src), src);
         // under a wrapper pinning Gradle 6, which still has the configurations
         let root = std::env::temp_dir().join(format!("groovyfmt-fix6-{}", std::process::id()));

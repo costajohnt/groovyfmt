@@ -208,9 +208,7 @@ fn mutation_check_over_a_corpus() {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut stack: Vec<PathBuf> = dirs.split(':').map(PathBuf::from).collect();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
+        let rd = std::fs::read_dir(&d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
         for e in rd.flatten() {
             let p = e.path();
             let Ok(t) = e.file_type() else { continue };
@@ -221,6 +219,7 @@ fn mutation_check_over_a_corpus() {
             }
         }
     }
+    assert!(!files.is_empty(), "no Groovy files under {dirs}");
     files.sort();
     let pipeline: Vec<(String, Style)> = [false, true]
         .into_iter()

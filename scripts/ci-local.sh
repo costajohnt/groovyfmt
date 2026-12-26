@@ -90,6 +90,6 @@ else
   echo "skipped: JetBrains plugin tests (need a JDK 21 or later, in JDK21_HOME, JAVA_HOME or on PATH)"
 fi
 
-# Formatting a real corpus must stay idempotent; --stats exits 1 if any file is not.
+# Formatting a real corpus must stay idempotent; --stats exits 1 if any file is not, or if it read none.
 if [ $# -gt 0 ]; then "$bin" --stats "$1" | tail -n 1; fi
 echo "ci-local: ok"
