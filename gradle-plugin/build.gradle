@@ -34,6 +34,38 @@ tasks.named('processResources') {
     }
 }
 
+// The published plugin carries the SHA-256 of its own version's archives, from the ones the
+// release workflow built (-PgroovyfmtArchives=<dir>), and downloads that version only against
+// them. Any other build has none and reads the .sha256 beside each archive.
+def archivesDir = providers.gradleProperty('groovyfmtArchives')
+if (archivesDir.present) {
+    def checksums = tasks.register('checksums') {
+        def archives = fileTree(archivesDir.get()) {
+            include "groovyfmt-v${pluginVersion}-*.tar.gz", "groovyfmt-v${pluginVersion}-*.zip"
+        }
+        def out = layout.buildDirectory.file('checksums/checksums.properties')
+        inputs.files(archives)
+        inputs.property('version', pluginVersion)
+        outputs.file(out)
+        doLast {
+            def lines = archives.files.sort { it.name }.collect { file ->
+                def target = file.name - "groovyfmt-v${pluginVersion}-" - '.tar.gz' - '.zip'
+                def sha = java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex()
+                "$target=$sha"
+            }
+            if (lines.size() != 5) {
+                throw new GradleException("expected 5 archives of groovyfmt $pluginVersion, found $lines")
+            }
+            out.get().asFile.text = "version=$pluginVersion\n${lines.join('\n')}\n"
+        }
+    }
+    tasks.named('processResources') {
+        from(checksums) {
+            into 'io/github/costajohnt/groovyfmt'
+        }
+    }
+}
+
 // The oldest Gradle the plugin supports. Raising it is a breaking change: say so in the CHANGELOG.
 def minGradle = '7.6.6'
 
