@@ -79,13 +79,18 @@ pub fn parse(src: &str) -> Tree {
     PARSER.with_borrow_mut(|p| {
         parse_within(p, &src, STEPS + STEPS_PER_BYTE * src.len()).unwrap_or_else(|| {
             // A tree that is one ERROR over the first character, so that callers treat the
-            // file as any other that doesn't parse and no range splits a character. U+0001
-            // starts no token, so the message quotes the file's own first character.
+            // file as any other that doesn't parse and no range splits a character (`gave_up`)
             let first = src.chars().next().map_or(1, char::len_utf8);
             p.parse("\u{1}".repeat(first), None)
                 .expect("no limit was set")
         })
     })
+}
+
+/// Whether `tree` stands in for the tree of `src`, which took more steps than `parse` allows:
+/// it ends after the first character, where any other tree reaches the end of the file.
+pub(crate) fn gave_up(src: &str, tree: &Tree) -> bool {
+    tree.root_node().end_byte() <= 4 && src.len() > 1_000
 }
 
 /// The parser steps a file may take: `STEPS`, and `STEPS_PER_BYTE` more for each of its bytes.
@@ -94,7 +99,7 @@ pub fn parse(src: &str) -> Tree {
 /// 1 MB file (#312). Of 55,000 real files none needs over 2.4 steps per byte. Steps are counted
 /// and not timed, so that a file parses, or doesn't, the same way on every machine.
 const STEPS: usize = 1_000_000;
-const STEPS_PER_BYTE: usize = 20;
+const STEPS_PER_BYTE: usize = 5;
 
 /// `src` parsed in at most `limit` steps, or None.
 fn parse_within(p: &mut Parser, src: &str, limit: usize) -> Option<Tree> {
@@ -318,7 +323,9 @@ pub fn is_walked_file(path: &Path) -> bool {
     match std::fs::read(path).map(String::from_utf8) {
         Ok(Ok(src)) => {
             let tree = parse(&src);
-            !tree.root_node().has_error() || !(name.starts_with('.') || not_groovy(&src, &tree))
+            !tree.root_node().has_error()
+                || gave_up(&src, &tree)
+                || !(name.starts_with('.') || not_groovy(&src, &tree))
         }
         _ => true,
     }
@@ -793,7 +800,19 @@ mod tests {
             assert!(tree.root_node().has_error(), "{link}");
             let (errors, total) = crate::syntax::check(&src);
             assert_eq!(total, 1, "{link}");
-            assert_eq!(errors[0].message, "unexpected `\u{e9}` at the top level");
+            assert_eq!(errors[0].message, crate::syntax::GAVE_UP);
+            let (dir, name) = (std::env::temp_dir(), std::process::id());
+            // a walk still takes it: the shebang isn't where the error is
+            for name in [
+                format!("Jenkinsfile_{name}"),
+                format!(".{name}-Jenkinsfile"),
+            ] {
+                let path = dir.join(name);
+                std::fs::write(&path, format!("#!/usr/bin/env groovy\n{src}")).unwrap();
+                let walked = crate::is_walked_file(&path);
+                std::fs::remove_file(&path).unwrap();
+                assert!(walked, "{}", path.display());
+            }
             assert!(crate::lint::lint(&src).is_err(), "{link}");
         }
         // and the parser starts afresh on the next file

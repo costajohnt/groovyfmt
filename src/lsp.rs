@@ -437,17 +437,24 @@ impl Server {
                         })
                         .collect()
                 }
-                (Err(_), _) => syntax::check(&doc.text)
-                    .0
-                    .iter()
-                    .map(|e| {
-                        let (s, end) = (
-                            lines.offset(e.line, e.col),
-                            lines.offset(e.end_line, e.end_col),
-                        );
-                        diag(s, end, 1, crate::report::PARSE_RULE, &e.message)
-                    })
-                    .collect(),
+                (Err(why), _) => {
+                    let errors = syntax::check(&doc.text).0;
+                    if errors.is_empty() {
+                        // it parses: nested too deep, say
+                        vec![diag(0, 0, 2, "lint", why)]
+                    } else {
+                        errors
+                            .iter()
+                            .map(|e| {
+                                let (s, end) = (
+                                    lines.offset(e.line, e.col),
+                                    lines.offset(e.end_line, e.end_col),
+                                );
+                                diag(s, end, 1, crate::report::PARSE_RULE, &e.message)
+                            })
+                            .collect()
+                    }
+                }
             },
         };
         self.notify_diagnostics(uri, doc.version.as_deref(), &ds.join(","));

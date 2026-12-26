@@ -238,11 +238,33 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
-    let chars = |line: usize, col: usize| {
-        lines
-            .get(line - 1)
-            .and_then(|l| l.get(..col - 1))
-            .map_or(col, |prefix| crate::chars_before(prefix, line - 1) + 1)
+    // Each counted on from the one before it on its line: from the line's start, a long line
+    // with many violations takes quadratic time.
+    let mut places: Vec<(usize, usize)> = v
+        .iter()
+        .flat_map(|x| [(x.line, x.col), (x.end_line, x.end_col)])
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let mut counted = Vec::with_capacity(places.len());
+    let mut last = (0, 0, 0); // a line, a byte offset in it, and the characters before that
+    for &(line, col) in &places {
+        let l = lines.get(line - 1).copied().unwrap_or("");
+        let Some(prefix) = l.get(..col - 1) else {
+            counted.push(col);
+            continue;
+        };
+        let n = match last {
+            (at, from, n) if at == line && from > 0 => n + prefix[from..].chars().count(),
+            _ => crate::chars_before(prefix, line - 1),
+        };
+        last = (line, col - 1, n);
+        counted.push(n + 1);
+    }
+    let chars = |line, col| {
+        places
+            .binary_search(&(line, col))
+            .map_or(col, |i| counted[i])
     };
     for x in &mut v {
         x.col = chars(x.line, x.col);
@@ -332,6 +354,17 @@ mod tests {
             .into_iter()
             .map(|v| (v.rule, v.line))
             .collect()
+    }
+
+    #[test]
+    fn a_long_line_of_violations_is_linted_in_linear_time() {
+        let run = |n: usize| {
+            let src = format!("m = ['\u{e9}': 1{}]\n", ", a: 1".repeat(n));
+            let v = lint(&src).unwrap();
+            // the last `a: 1`, 6 characters each after `m = ['\u{e9}': 1, a`
+            assert_eq!(v.last().map(|v| v.col), Some(14 + 6 * (n - 1)));
+        };
+        crate::scaling::assert_scales_up_to("violations on a line", run, 1_000, 256_000, 4, 8);
     }
 
     #[test]
