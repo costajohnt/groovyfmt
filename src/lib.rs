@@ -143,7 +143,15 @@ pub fn chars_before(prefix: &str, row: usize) -> usize {
     prefix.chars().count()
 }
 
-/// Control characters escaped, so a crafted file name or file content (lint messages quote
+/// A character no message prints as it is: a control character, or one that reorders or breaks
+/// the text around it (the bidi controls and marks, U+2028 and U+2029), which can make a file
+/// name read as another. Zero-width characters stay: emoji and several scripts need them.
+pub fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Unsafe characters (`unsafe_char`) escaped, so a crafted file name or file content (lint messages quote
 /// source text) can't break a report line or inject CI workflow commands such as `::set-env`.
 /// The GitHub Actions runner also takes the older `##[command]` form anywhere in a line, so
 /// `##[` becomes `##\[`; nothing printed after this (`gh_escape`, `shown`) adds or removes
@@ -151,7 +159,7 @@ pub fn chars_before(prefix: &str, row: usize) -> usize {
 pub fn printable(s: &str) -> String {
     s.chars()
         .map(|c| {
-            if c.is_control() {
+            if unsafe_char(c) {
                 c.escape_debug().to_string()
             } else {
                 c.to_string()

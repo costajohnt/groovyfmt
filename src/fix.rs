@@ -382,18 +382,25 @@ fn identifiers<'a>(src: &'a str, root: Node) -> Vec<&'a str> {
     v
 }
 
-/// Adjacent top-level statements with no `;` between that Groovy 3+ joins into a method
-/// declaration (`crate::lint::joins_declaration`).
+/// Adjacent top-level statements or class members with no `;` between that Groovy 3+ joins
+/// into a method declaration (`crate::lint::joins_declaration`).
 fn joined(src: &str, root: Node) -> usize {
-    let mut c = root.walk();
-    let stmts: Vec<Node> = root
-        .children(&mut c)
-        .filter(|n| !n.kind().contains("comment"))
-        .collect();
-    stmts
-        .windows(2)
-        .filter(|w| crate::lint::joins_declaration(src, w[0], w[1]))
-        .count()
+    let mut count = 0;
+    crate::preorder(root, |n| {
+        if matches!(n.kind(), "source_file" | "class_body") {
+            let mut c = n.walk();
+            let stmts: Vec<Node> = n
+                .children(&mut c)
+                .filter(|n| !n.kind().contains("comment"))
+                .collect();
+            count += stmts
+                .windows(2)
+                .filter(|w| crate::lint::joins_declaration(src, w[0], w[1]))
+                .count();
+        }
+        true
+    });
+    count
 }
 
 #[cfg(test)]
@@ -747,6 +754,11 @@ def d = ''
         // #211: Groovy 3+ would read `FOO bar()`, a method declaration
         assert_eq!(fixed("FOO;\nbar()\n"), Fix::Nothing);
         assert_eq!(fixed("FOO;;\nbar()\n"), Fix::Nothing);
+        // #308: in a class too, where the constructor would be lost
+        assert_eq!(
+            fixed("class S {\n  static FOO;\n  S() { }\n}\n"),
+            Fix::Nothing
+        );
         // nor may removing an import line join them
         assert_eq!(
             fixed("FOO\nimport a.B\nbar()\n"),
@@ -879,6 +891,21 @@ def d = ''
                 "FOO\nbar()\n",
                 &[del(3..4)],
                 &[3..3],
+                &[],
+                &[],
+                None,
+                &Context::new(|_| None),
+                &|_| true
+            ),
+            Err("two statements would join into a method declaration on Groovy 3+")
+        );
+        assert_eq!(
+            check(
+                Path::new("A.groovy"),
+                "class S {\n  static FOO;\n  S() { }\n}\n",
+                "class S {\n  static FOO\n  S() { }\n}\n",
+                &[del(22..23)],
+                &[22..22],
                 &[],
                 &[],
                 None,

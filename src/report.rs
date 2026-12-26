@@ -34,7 +34,7 @@ pub struct FileReport {
 }
 
 /// A JSON string literal. Every control character (C0, DEL and C1, which terminals act on)
-/// is escaped, and so is the `[` of `##[`, which the GitHub Actions runner takes as a
+/// and bidi control (`unsafe_char`) is escaped, and so is the `[` of `##[`, which the GitHub Actions runner takes as a
 /// workflow command anywhere in a log line. All of it decodes back to the original text.
 pub fn string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -48,7 +48,7 @@ pub fn string(s: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '[' if hashes >= 2 => out.push_str("\\u005b"),
-            c if c.is_control() => {
+            c if crate::unsafe_char(c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -168,6 +168,12 @@ fn uri(path: &str) -> String {
     out
 }
 
+/// A SARIF message, in which `[text](url)` is a link, so quoted source can't place one. A space
+/// between the two is enough, and unlike a `\` reads well in a viewer that shows it as it is.
+fn sarif_text(message: &str) -> String {
+    message.replace("](", "] (")
+}
+
 /// The `--output-format sarif` log: lint violations and parse errors as results, for
 /// GitHub code scanning (`github/codeql-action/upload-sarif`) and other SARIF readers.
 pub fn sarif(files: &[FileReport], version: &str) -> String {
@@ -206,7 +212,7 @@ pub fn sarif(files: &[FileReport], version: &str) -> String {
                 s,
                 "{{\"ruleId\":{},\"ruleIndex\":{index},\"level\":\"warning\",\"message\":{{\"text\":{}}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":{}}},\"region\":{{\"startLine\":{},\"startColumn\":{},\"endLine\":{},\"endColumn\":{}}}}}}}]}}",
                 string(d.rule),
-                string(&d.message),
+                string(&sarif_text(&d.message)),
                 string(&uri(&f.path)),
                 d.line,
                 d.col,
@@ -231,6 +237,7 @@ mod tests {
             r#""\n\r\t\u0000\u001b\u007f\u009b""#
         );
         assert_eq!(string("é ✓ 😀"), "\"é ✓ 😀\"");
+        assert_eq!(string("a\u{202e}b"), r#""a\u202eb""#);
         // `[` is `[`
         let lb = "\\u005b";
         assert_eq!(
@@ -238,6 +245,31 @@ mod tests {
             format!("\"x##{lb}error]##{lb}#[ ###{lb}\"")
         );
         assert!(!string("##[a]").contains("##["));
+    }
+
+    #[test]
+    fn sarif_messages_hold_no_links() {
+        assert_eq!(
+            sarif_text("Stage name 'see [a](https://x.example)' is used twice"),
+            "Stage name 'see [a] (https://x.example)' is used twice"
+        );
+        let plain = "The [a.B] import is never referenced";
+        assert_eq!(sarif_text(plain), plain);
+        let file = FileReport {
+            path: "A".into(),
+            status: "violations",
+            reason: None,
+            diagnostics: vec![Diagnostic {
+                rule: "DeadCode",
+                message: "[a](b)".into(),
+                line: 1,
+                col: 1,
+                end_line: 1,
+                end_col: 2,
+                fixable: false,
+            }],
+        };
+        assert!(sarif(&[file], "1").contains(r#""text":"[a] (b)""#));
     }
 
     #[test]

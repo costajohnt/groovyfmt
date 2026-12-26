@@ -10,6 +10,14 @@ use std::path::PathBuf;
 pub fn git_changed(rev: &str) -> HashSet<PathBuf> {
     let git = |args: &[&str]| -> Vec<u8> {
         let o = std::process::Command::new("git")
+            // commands of the repository's own that these would run: its fsmonitor, and its
+            // post-index-change hook when `diff` refreshes the index
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
             .args(args)
             .stdin(std::process::Stdio::null())
             .output()

@@ -1268,7 +1268,7 @@ fn diffs_never_print_control_characters_or_workflow_commands() {
     let out = stdout(&o);
     for name in ["a/A.groovy", "b/B.groovy", "c/C.groovy", "d/q\"x.groovy"] {
         assert!(
-            out.contains(&format!("# groovyfmt: {name}: diff not shown, as the file name or a changed line holds a control character or a CI workflow command\n")),
+            out.contains(&format!("# groovyfmt: {name}: diff not shown, as the file name or a changed line holds a control character, a text direction control or a CI workflow command\n")),
             "{name}: {out}"
         );
     }
@@ -1442,6 +1442,30 @@ fn changed_since_limits_the_run_to_files_git_sees_as_changed() {
     let o = run(&d.0, &["--check", "--changed-since", "HEAD"], None);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert_eq!(stdout(&o), "Edited.groovy\nsub/New.groovy\n");
+    // #310: a command in the repository's own git config isn't run
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        d.write(".git/monitor", "#!/bin/sh\ntouch .git/monitor-ran\n");
+        let monitor = d.0.join(".git/monitor");
+        std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&["config", "core.fsmonitor", ".git/monitor"]);
+        // nor its hook for a refreshed index, which a file with only a new mtime causes
+        d.write(
+            ".git/hooks/post-index-change",
+            "#!/bin/sh\ntouch .git/monitor-ran\n",
+        );
+        std::fs::set_permissions(
+            d.0.join(".git/hooks/post-index-change"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        d.write("Same.groovy", UGLY);
+        let again = run(&d.0, &["--check", "--changed-since", "HEAD"], None);
+        assert_eq!(stdout(&again), stdout(&o));
+        assert!(!d.0.join(".git/monitor-ran").exists());
+        git(&["config", "--unset", "core.fsmonitor"]);
+    }
     // from a subdirectory, only what is under it
     let o = run(&d.0.join("sub"), &["--check", "--changed-since=HEAD"], None);
     assert_eq!(stdout(&o), "New.groovy\n");
@@ -3678,7 +3702,7 @@ fn windows_diffs_withhold_unsafe_content_and_keep_crlf() {
         "d/x##\\[e].groovy",
     ] {
         assert!(
-            out.contains(&format!("# groovyfmt: {name}: diff not shown, as the file name or a changed line holds a control character or a CI workflow command\n")),
+            out.contains(&format!("# groovyfmt: {name}: diff not shown, as the file name or a changed line holds a control character, a text direction control or a CI workflow command\n")),
             "{name}: {out}"
         );
     }
@@ -4525,6 +4549,17 @@ fn an_unknown_rule_is_a_warning_unless_it_looks_like_a_typo() {
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     assert!(
         stderr(&o).contains("unknown lint rule `SomeFutureRule` (known: "),
+        "{}",
+        stderr(&o)
+    );
+    // #310: the name is printed on one line, whatever it holds
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\n\"SomeFutureRule\\n::error::x\\u001b[31m\" = true\n",
+    );
+    let o = run(&d.0, &["--check", "--output-format", "github"], None);
+    assert!(
+        stderr(&o).contains(r"unknown lint rule `SomeFutureRule\n::error::x\u{1b}[31m` ignored"),
         "{}",
         stderr(&o)
     );

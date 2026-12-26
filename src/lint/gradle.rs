@@ -580,9 +580,14 @@ impl<'a> Groovy4<'a> {
     }
 
     fn report(self, src: &str, root: Node, v: &mut Vec<Violation>) {
-        // the import goes on a line of its own: after the last import, or before the first
-        // statement, at its line's start when only whitespace is before it there
-        let pos = match self.last_import {
+        // the import goes on a line of its own: after the last import or the package line, or
+        // before the first statement, at its line's start when only whitespace is before it
+        let package = || {
+            let mut c = root.walk();
+            root.named_children(&mut c)
+                .find(|x| x.kind() == "package_declaration")
+        };
+        let pos = match self.last_import.or_else(package) {
             Some(i) => src[i.end_byte()..]
                 .find('\n')
                 .map_or(src.len(), |e| i.end_byte() + e + 1),
@@ -600,6 +605,11 @@ impl<'a> Groovy4<'a> {
                 }
             }
         };
+        // the line ending of the line above, or of the file's first line
+        let nl = match src[..pos].rfind('\n').or_else(|| src.find('\n')) {
+            Some(i) if src[..i].ends_with('\r') => "\r\n",
+            _ => "\n",
+        };
         for (n, name, new, qualified) in self.uses {
             let (message, fix) = if qualified {
                 (
@@ -615,7 +625,7 @@ impl<'a> Groovy4<'a> {
                 continue;
             } else {
                 let lf = if pos == src.len() && !src.ends_with('\n') {
-                    "\n"
+                    nl
                 } else {
                     ""
                 };
@@ -626,7 +636,7 @@ impl<'a> Groovy4<'a> {
                     // the same edit for each use, which `--fix` makes once
                     Some(Edit {
                         range: pos..pos,
-                        with: format!("{lf}import {new}.{name}\n"),
+                        with: format!("{lf}import {new}.{name}{nl}"),
                     }),
                 )
             };
@@ -844,6 +854,7 @@ fn convention_read<'a>(
     n: Node<'a>,
 ) -> Option<(Node<'a>, &'a str, &'static str, u32)> {
     let is = |p: Node, field: &str| p.child_by_field_name(field) == Some(n);
+    let known = |name: &str| READS.iter().any(|r| r.0 == name);
     let p = n.parent()?;
     let name = match n.kind() {
         // `project.libsDir`, not `project.libsDir = x` (a set, `convention`) or a call
@@ -861,14 +872,16 @@ fn convention_read<'a>(
             let mut path = text(n, src).trim_start_matches('$').split('.');
             match (path.next()?, path.next()) {
                 ("project", Some(f)) if !shadowed(src, n, "project") => f,
-                (x, _) if project_scope(src, n) => x,
+                (x, _) if known(x) && project_scope(src, n) => x,
                 _ => return None,
             }
         }
+        // the name first: the scope is a climb to the root, from every name in the script
         "identifier"
-            if !["field", "function", "left", "key", "receiver", "name"]
-                .iter()
-                .any(|f| is(p, f))
+            if known(text(n, src))
+                && !["field", "function", "left", "key", "receiver", "name"]
+                    .iter()
+                    .any(|f| is(p, f))
                 && !(p.kind() == "expression_statement"
                     && call(p, src).is_some_and(|c| !c.args.is_empty()))
                 && !matches!(p.kind(), "closure_parameter" | "formal_parameter")
@@ -1420,9 +1433,10 @@ fn idea_test_dirs<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> {
             text(n.child_by_field_name("field")?, src)
         }
         "identifier"
-            if !["field", "function", "key", "name"]
-                .iter()
-                .any(|f| p.child_by_field_name(f) == Some(n))
+            if matches!(text(n, src), "testSourceDirs" | "testResourceDirs")
+                && !["field", "function", "key", "name"]
+                    .iter()
+                    .any(|f| p.child_by_field_name(f) == Some(n))
                 && owners(n, src).take(2).eq(["module", "idea"]) =>
         {
             text(n, src)
@@ -1814,7 +1828,9 @@ fn plain_list(src: &str, args: &[Node]) -> bool {
 /// without a closure or a named argument, all on one line, each starting with a letter, `_`
 /// or a quote. Anything else first would read differently without the parentheses: `[`
 /// as an index (`implementation [0, 1].first()`), `(` as the call's own arguments, `-` as a
-/// subtraction, `/` as a division. `fix::check` also parses the result to be sure.
+/// subtraction, `/` as a division. After a capitalized name, `Impl foo`
+/// declares a variable, `Impl foo()` a method, and Groovy 2.5 rejects `Impl 'a', 'b'` (#308). `fix::check` also parses the result to
+/// be sure.
 fn parentheses(src: &str, c: &Call, v: &mut Vec<Violation>) {
     let Some(e) = c.node.named_child(0).filter(|e| {
         c.node.kind() == "expression_statement"
@@ -1836,6 +1852,12 @@ fn parentheses(src: &str, c: &Call, v: &mut Vec<Violation>) {
             _ => false,
         } && text(*a, src)
             .starts_with(|ch: char| ch.is_ascii_alphabetic() || matches!(ch, '_' | '\'' | '"')))
+        && (!c.name.starts_with(char::is_uppercase)
+            || (c.args.len() == 1
+                && first.kind() != "identifier"
+                && first
+                    .child_by_field_name("function")
+                    .is_none_or(|f| f.kind() != "identifier")))
         && plain_list(src, &c.args)
         && src[list.start_byte() + 1..first.start_byte()]
             .trim()
@@ -2015,6 +2037,7 @@ fn space_assignment(
         || !alone(src, s.start_byte(), arg.end_byte())
         || !*deprecated.get_or_init(|| build.wrapper_version().is_none_or(|v| v >= (8, 12)))
         || shadowed(src, s, c.name)
+        || own_method(src, s, c.name)
     {
         return;
     }
@@ -2049,6 +2072,22 @@ fn shadowed(src: &str, s: Node, name: &str) -> bool {
                 .iter()
                 .any(|(n, _)| *n == name)
         })
+    })
+}
+
+/// Whether the script `s` is in declares a method `name` with a parameter: then `version x`
+/// calls that method, and `version = x` would not (#308).
+fn own_method(src: &str, s: Node, name: &str) -> bool {
+    let Some(root) = std::iter::successors(Some(s), |n| n.parent()).last() else {
+        return false;
+    };
+    let mut c = root.walk();
+    root.named_children(&mut c).any(|m| {
+        m.kind() == "method_declaration"
+            && m.child_by_field_name("name")
+                .is_some_and(|n| text(n, src).trim_matches(['\'', '"']) == name)
+            && m.child_by_field_name("parameters")
+                .is_some_and(|p| p.named_child_count() > 0)
     })
 }
 
@@ -2976,6 +3015,19 @@ import groovy.xml.XmlParser
 GPathResult r = new XmlSlurper().parse(new File('x'))
 println new XmlParser()"
         );
+        // #308: below a package line, which must come first, and in the file's line endings
+        assert_eq!(
+            fixed(path, None, "// a\npackage x\ndef p = new XmlParser()\n"),
+            "// a\npackage x\nimport groovy.xml.XmlParser\ndef p = new XmlParser()\n"
+        );
+        assert_eq!(
+            fixed(path, None, "import a.B\r\nB x = new XmlSlurper()\r\n"),
+            "import a.B\r\nimport groovy.xml.XmlSlurper\r\nB x = new XmlSlurper()\r\n"
+        );
+        assert_eq!(
+            fixed(path, None, "def x = new XmlSlurper()\r\nx.y()\r\n"),
+            "import groovy.xml.XmlSlurper\r\ndef x = new XmlSlurper()\r\nx.y()\r\n"
+        );
         // the new imports, a star import, an alias, a class of the name, a field, other
         // packages' names
         let quiet = "import groovy.xml.XmlSlurper
@@ -3100,6 +3152,10 @@ println new a.util.XmlSlurper()
             "group 'a' \\\n  version 'b'\n",
             "version -1\n",
             "version [1]\n",
+            // #308: a call of the script's own method
+            "def version(v) { println v }\nversion '1.0'\n",
+            "version '1.0'\nvoid version(String v) { }\n",
+            "def 'version'(v) { println v }\nversion '1.0'\n",
         ] {
             assert_eq!(rules("build.gradle", src), vec![], "{src}");
             assert_eq!(fixed("build.gradle", None, src), src, "{src}");
@@ -3131,6 +3187,11 @@ println new a.util.XmlSlurper()
                 "description = 'x' \\\n  + 'y'\n",
             ),
             ("version x\n", "version = x\n"),
+            // a method that takes no argument isn't the one called
+            (
+                "def version() { 'a' }\nversion '1'\n",
+                "def version() { 'a' }\nversion = '1'\n",
+            ),
         ] {
             assert_eq!(fixed("build.gradle", None, src), out, "{src}");
         }
@@ -3175,6 +3236,18 @@ println new a.util.XmlSlurper()
                 ("GradleDependencyTuple", 5),
                 ("GradleDependencyTuple", 6),
                 ("GradleDependencyParentheses", 8),
+            ]
+        );
+        // #308: `Impl foo` would declare a variable
+        assert_eq!(
+            rules(
+                "build.gradle",
+                "dependencies {\n    Impl(foo)\n    Impl(foo())\n    Impl('a:b:1', 'c:d:2')\n    Impl('a:b:1')\n    Impl(libs.foo)\n    Impl(libs.foo())\n}\n"
+            ),
+            vec![
+                ("GradleDependencyParentheses", 5),
+                ("GradleDependencyParentheses", 6),
+                ("GradleDependencyParentheses", 7),
             ]
         );
         // a closure after it, a list or a negative first, several lines, a comment, a call

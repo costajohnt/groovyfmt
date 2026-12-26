@@ -5,6 +5,19 @@
 ### Fixed
 
 - GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
+- Four gaps in how groovyfmt treats a repository it doesn't trust. ([#310](https://github.com/costajohnt/groovyfmt/issues/310))
+  - The warning about an unknown lint rule escapes the rule's name, as every other message does.
+  - Bidirectional text controls and U+2028/2029 in file names and messages are escaped, and `--diff` withholds a patch whose code holds one that reorders text.
+  - A SARIF message can't hold a link from quoted source.
+  - `--changed-since` doesn't run the repository's `core.fsmonitor` command or git hooks.
+- `--lint --fix` no longer makes five changes that broke or altered code. ([#308](https://github.com/costajohnt/groovyfmt/issues/308))
+  - UnnecessarySemicolon keeps the `;` in `static FOO;` before a constructor or an unmodified method, and in `def FOO;` before a call. Without it, Groovy 3 and 4 read one method returning type `FOO`.
+  - GradleSpaceAssignment leaves `version '1.0'` alone when the script declares its own `version` method with a parameter.
+  - GradleRemovedApi puts its import below a `package` line, not above it, and uses the file's line endings.
+  - GradleDependencyParentheses leaves `Impl(foo)` and `Impl(foo())` alone: without the parentheses they declare a variable and a method.
+- DuplicateCondition no longer reports a branch when a condition between the two may have changed the answer, as in `if (x) … else if ((x = y()) && q) … else if (x)`. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
+- EqualsOverloaded no longer says `==` ignores a typed `equals`. Groovy calls it when the argument has that type; `contains` and map or set lookups don't. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
+- Small repetitive files no longer take seconds: a `.gradle` file of deeply nested calls or blocks, a method chain over thousands of lines, and thousands of lone `;` or copies of one import. A 3 KB nested `.gradle` file took 12 s to lint. ([#311](https://github.com/costajohnt/groovyfmt/issues/311))
 
 ### Changed
 

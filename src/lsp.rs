@@ -99,17 +99,7 @@ fn read_frame(r: &mut impl BufRead) -> Result<Option<Frame>, String> {
 }
 
 fn log(msg: &str) {
-    let msg: String = msg
-        .chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_debug().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect();
-    eprintln!("groovyfmt --lsp: {msg}");
+    eprintln!("groovyfmt --lsp: {}", crate::printable(msg));
 }
 
 fn send(body: &str) {
