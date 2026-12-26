@@ -24,8 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// The most files and bytes scanned per project; past either (or a file over
 /// `MAX_FILE_BYTES`), its reports are dropped.
-const MAX_FILES: usize = 20_000;
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
+const CAPS: (usize, u64) = (20_000, 256 * 1024 * 1024);
 
 /// Files scanned at a time (`Index::build`).
 const CHUNK: usize = 512;
@@ -216,7 +215,7 @@ impl Projects {
 fn classes_of(root: &Path, fixed: Option<Config>) -> Classes {
     let mut res = Resolver::new(fixed, None);
     let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
-    walk(root, &mut res, &mut files, &mut bytes, &mut capped);
+    walk(root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
     let mut classes = Classes::new();
     if capped {
         return classes;
@@ -258,7 +257,7 @@ impl Index {
         let mut files = Vec::new();
         let mut bytes = 0;
         let mut capped = false;
-        walk(root, &mut res, &mut files, &mut bytes, &mut capped);
+        walk(root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
         let mut idx = Index {
             capped,
             ..Index::default()
@@ -351,6 +350,7 @@ fn walk(
     out: &mut Vec<PathBuf>,
     bytes: &mut u64,
     capped: &mut bool,
+    (max_files, max_bytes): (usize, u64),
 ) {
     let Ok(cfg) = res.inside(dir) else {
         // a config that can't be read: nothing below it is linted either
@@ -370,13 +370,13 @@ fn walk(
         };
         if meta.is_dir() {
             if !crate::is_skipped_dir(&p) && !cfg.excluded(&p) {
-                walk(&p, res, out, bytes, capped);
+                walk(&p, res, out, bytes, capped, (max_files, max_bytes));
             }
         } else if meta.is_file() && crate::is_walked_file(&p) && !cfg.excluded(&p) {
             *bytes += meta.len();
             out.push(p);
             *capped =
-                out.len() > MAX_FILES || *bytes > MAX_BYTES || meta.len() > crate::MAX_FILE_BYTES;
+                out.len() > max_files || *bytes > max_bytes || meta.len() > crate::MAX_FILE_BYTES;
         }
     }
 }
@@ -479,6 +479,27 @@ fn scan(src: &[u8], mut f: impl FnMut(&[u8], u8)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_walk_stops_past_either_cap() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-caps-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for f in ["A.groovy", "B.groovy", "sub/C.groovy"] {
+            std::fs::write(root.join(f), "x = 1\n").unwrap();
+        }
+        let walked = |caps| {
+            let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
+            let mut res = Resolver::new(None, None);
+            walk(&root, &mut res, &mut files, &mut bytes, &mut capped, caps);
+            (files.len(), capped)
+        };
+        // 3 files of 6 bytes: at a cap is within it
+        assert_eq!(walked((3, 18)), (3, false));
+        assert_eq!(walked((2, 18)), (3, true));
+        assert_eq!(walked((3, 17)), (3, true));
+        assert_eq!(walked((1, 18)), (2, true));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn the_class_scan_runs_only_for_the_spock_rules() {

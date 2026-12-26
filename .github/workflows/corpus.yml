@@ -1,0 +1,54 @@
+name: Corpus
+
+# Formats four real projects, at fixed commits, twice: with the defaults, and with spacing and
+# wrapping on. `--stats` fails when formatting a file again changes it; the counts below catch
+# a grammar that stops reading files. Weekly, by hand, and for a change of the grammar.
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [grammar/**, .github/workflows/corpus.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked
+      - name: Fetch the projects
+        run: |
+          set -euo pipefail
+          while read -r repo rev; do
+            dir=$RUNNER_TEMP/corpus/${repo#*/}
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "https://github.com/$repo" "$rev"
+            git -C "$dir" checkout -q FETCH_HEAD
+          done <<'END'
+          spockframework/spock 16fda0ec990aded53f8462ad17f657af496183f3
+          jenkins-infra/pipeline-library 8e1adae289d97944360a4a5bdba846665a81ae8b
+          CodeNarc/CodeNarc 063b0d8f2166f45be21b49703f27d9c470e0f07b
+          nextflow-io/nextflow 6d576f3581659ecc05f416636fcc40e7d9772bf2
+          END
+      - name: Format them
+        run: |
+          set -euo pipefail
+          printf 'normalize_spacing = true\nmax_line_length = 100\n' > "$RUNNER_TEMP/all.toml"
+          : > "$RUNNER_TEMP/none.toml"
+          for config in none all; do
+            out=$(target/release/groovyfmt --config "$RUNNER_TEMP/$config.toml" --stats "$RUNNER_TEMP/corpus" | tee /dev/stderr | tail -n 1)
+            files=$(sed -n 's/^files=\([0-9]*\) .*/\1/p' <<< "$out")
+            skipped=$(sed -n 's/.* skipped=\([0-9]*\) .*/\1/p' <<< "$out")
+            # measured on 2026-12-25: 3479 files, 11 skipped (AST snapshots and templates)
+            test "$files" -ge 3479
+            test "$skipped" -le 11
+          done
