@@ -384,6 +384,13 @@ module.exports = grammar({
     // name an index or a binary operator follows on its line, which starts an
     // expression: `if (a.b c[0] - n)`, `while (a.b c - 1)`.
     $._paren_command_start,
+    // §5.5 — zero-width: `_command_named_key`, `_closure_command_argument` and
+    // `_command_operand` where a space follows the name. The scanner has to look
+    // past the spaces to tell these from a name whose argument goes on on the next
+    // line, and by then can't end the token at the name.
+    $._command_key_start,
+    $._closure_argument_start,
+    $._command_operand_start,
     // Never referenced by a rule: valid only during error recovery, when
     // the scanner must not emit context-sensitive tokens.
     $._error_sentinel,
@@ -776,9 +783,14 @@ module.exports = grammar({
     ),
 
     _operand_binary: $ => binaryOperators($, $._expression, choice(
-      alias($._command_operand, $.identifier),
+      $._operand_name,
       alias($._operand_binary, $.binary_expression),
     )),
+
+    _operand_name: $ => choice(
+      alias($._command_operand, $.identifier),
+      seq($._command_operand_start, $.identifier),
+    ),
 
     _bare_cast_argument: $ => seq(
       field('value', $.identifier),
@@ -809,7 +821,10 @@ module.exports = grammar({
     // line, so `Type name = …` and a bare statement followed by a Spock
     // label on the next line are unaffected.
     _command_named_argument: $ => seq(
-      field('key', alias($._command_named_key, $.identifier)),
+      choice(
+        field('key', alias($._command_named_key, $.identifier)),
+        seq($._command_key_start, field('key', reserved('properties', $.identifier))),
+      ),
       ':',
       field('value', $._expression),
     ),
@@ -3056,7 +3071,10 @@ module.exports = grammar({
         $.safe_navigation_expression,
         $.spread_dot_expression,
       )),
-      field('argument', alias($._closure_command_argument, $.identifier)),
+      choice(
+        field('argument', alias($._closure_command_argument, $.identifier)),
+        seq($._closure_argument_start, field('argument', reserved('properties', $.identifier))),
+      ),
     ),
 
     // The whole body a declaration with no value, when the type's last part
