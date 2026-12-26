@@ -188,7 +188,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         true
     });
     // the nodes each of basic, unused and imports looks at, in preorder
-    let table = kinds(&tree.language());
+    let table = kinds();
     let mut by_module: [Vec<Node>; 6] = Default::default();
     for (i, &n) in nodes.iter().enumerate() {
         let (kind, m) = table
@@ -247,9 +247,12 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
 /// unused's name leaves, unused's dynamic member access, suppressions] whose kinds include it. Looking the
 /// name up here costs one call into tree-sitter per node instead of two, and each module
 /// sees only its own nodes: a pass over every node per module cost 25% of `--lint`.
-fn kinds(lang: &tree_sitter::Language) -> &'static [(&'static str, u8)] {
+fn kinds() -> &'static [(&'static str, u8)] {
+    // the names borrow from the language, so it lives as long as the table
+    static LANGUAGE: std::sync::OnceLock<tree_sitter::Language> = std::sync::OnceLock::new();
     static TABLE: std::sync::OnceLock<Vec<(&'static str, u8)>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
+        let lang = LANGUAGE.get_or_init(|| crate::GROOVY.into());
         let modules = [
             basic::KINDS,
             unused::KINDS,

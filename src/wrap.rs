@@ -415,7 +415,7 @@ fn edge_command<'t>(n: Node<'t>, next: impl Fn(Node<'t>) -> Option<Node<'t>>) ->
 const MAX_EDGE: usize = 64;
 
 fn last_child(n: Node) -> Option<Node> {
-    n.child(u32::try_from(n.child_count().checked_sub(1)?).ok()?)
+    n.child(n.child_count().checked_sub(1)?)
 }
 
 /// Whether breaking `n`, an operator expression or a chain, would scatter a part of a
@@ -1009,7 +1009,7 @@ impl Ctx<'_> {
     /// opening bracket, after each comma, before the closing bracket.
     fn items(&self, n: Node) -> Option<Vec<usize>> {
         let count = n.child_count();
-        let last = u32::try_from(count.checked_sub(1)?).ok()?;
+        let last = count.checked_sub(1)?;
         let (open, close) = (n.child(0)?, n.child(last)?);
         if !matches!(open.kind(), "(" | "[") || !matches!(close.kind(), ")" | "]") {
             return None;
