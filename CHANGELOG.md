@@ -21,7 +21,7 @@
 - A long line of command calls with operators after a braceless `if` (`if (x) o.f a - …`) parses in linear time. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - A small crafted file can no longer hold groovyfmt up for minutes. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
   - A file of thousands of chained casts or lambdas is reported as one that doesn't parse once it takes far more work than its size explains. Of 55,000 real files none comes near the limit.
-  - `--syntax` takes linear time on deeply nested ternaries, maps, `else if` chains, `return`s and generics, and on thousands of invalid `$` or `\` escapes. Formatting does on nested generics.
+  - `--syntax` takes linear time on deeply nested ternaries, maps, `else if` chains, `return`s and generics, and on thousands of invalid `$` or `\` escapes. Formatting does on nested generics, and `--lint` on thousands of violations on one line.
   - `--lint` skips a file nested over 5,000 levels deep; the deepest real one has 236.
 - `normalize_spacing` and `max_line_length` apply on the first run to a file where a trailing space changed how a call reads (`foo x ` with `? 1 : 2` on the next line). The first run left the file's spacing alone and a second changed it, so `--check` failed after formatting. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - A field named `sealed` followed by a member with a modifier (`boolean sealed` then `private A() { }`) now parses. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))

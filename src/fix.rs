@@ -55,8 +55,9 @@ pub fn fix(
     // why a fix was dropped, reported when no other fix is made
     let mut dropped = None;
     for n in 0..=MAX_ROUNDS {
-        let Ok(vs) = lint_opt_in(path, &text, compile, cx) else {
-            return Fix::Refused("parse error");
+        let vs = match lint_opt_in(path, &text, compile, cx) {
+            Ok(vs) => vs,
+            Err(why) => return Fix::Refused(why),
         };
         let (todo, keep): (Vec<_>, Vec<_>) = vs
             .into_iter()

@@ -307,30 +307,26 @@ fn at(n: Node, message: &str) -> (Range<usize>, String) {
 /// (`"""{"a": "${f('$.x')}"}"""`, after a `"` in a triple-quoted string) its code is text too.
 #[derive(Default)]
 struct GStrings {
-    string: usize,  // where the string of the last position starts
-    scanned: usize, // up to where `open` is known
-    open: bool,     // whether the last `${` before `scanned` has no `}` after it
+    scanned: usize,       // up to where the two below are known
+    open: Option<usize>,  // the last `${`
+    close: Option<usize>, // the last `}`
 }
 
 impl GStrings {
     /// `up`: the nodes at `i`, the smallest first.
     fn text_at<'a>(&mut self, src: &str, i: usize, mut up: impl Iterator<Item = Node<'a>>) -> bool {
-        let fragment = up.next().is_some_and(|n| n.kind() == "string_fragment");
-        let Some(s) = up.next().filter(|s| {
-            fragment && s.kind() == "string_literal" && src[s.start_byte()..].starts_with('"')
-        }) else {
-            return false;
-        };
-        if self.scanned == 0 || self.string != s.start_byte() {
-            (self.string, self.scanned, self.open) = (s.start_byte(), s.start_byte(), false);
-        }
         let new = &src[self.scanned..i];
-        match new.rfind("${") {
-            Some(o) => self.open = !new[o..].contains('}'),
-            None => self.open &= !new.contains('}'),
-        }
+        self.open = new.rfind("${").map(|o| self.scanned + o).or(self.open);
+        self.close = new.rfind('}').map(|o| self.scanned + o).or(self.close);
         self.scanned = i;
-        !self.open
+        up.next().is_some_and(|n| n.kind() == "string_fragment")
+            && up.next().is_some_and(|s| {
+                s.kind() == "string_literal"
+                    && src[s.start_byte()..].starts_with('"')
+                    && self
+                        .open
+                        .is_none_or(|o| o < s.start_byte() || self.close > Some(o))
+            })
     }
 }
 
@@ -352,9 +348,22 @@ fn position(src: &str, p: tree_sitter::Point) -> (usize, usize) {
     (p.row + 1, col + 1)
 }
 
+/// The message for a file that took more steps to parse than its size allows.
+pub const GAVE_UP: &str = "too much work for a file of its size, as thousands of chained casts, lambdas or nested calls can be";
+
 /// The places in `tree` that did not parse, in document order: the first `MAX_REPORTED`,
 /// and how many there are in all. Nothing inside an ERROR node is reported again.
 pub fn errors(src: &str, tree: &Tree) -> (Vec<SyntaxError>, usize) {
+    if crate::gave_up(src, tree) {
+        let start = SyntaxError {
+            line: 1,
+            col: 1,
+            end_line: 1,
+            end_col: 1,
+            message: GAVE_UP.into(),
+        };
+        return (vec![start], 1);
+    }
     let (mut found, mut total) = (Vec::new(), 0);
     crate::preorder(tree.root_node(), |n| {
         if n.is_error() || n.is_missing() {
@@ -587,6 +596,12 @@ mod tests {
             };
             crate::scaling::assert_scales_up_to(line, run, 1_000, 256_000, 4, 8);
         }
+        // or in strings nested in each other
+        let run = |n: usize| {
+            let src = format!("x = {}1{}\n", "\"${".repeat(n), "} $( \"".repeat(n));
+            std::hint::black_box(check(&src));
+        };
+        crate::scaling::assert_scales_up_to("nested strings", run, 1_000, 64_000, 4, 8);
     }
 
     #[test]
