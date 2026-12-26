@@ -41,7 +41,7 @@ pub(super) const RULES: &[Rule] = &[
         name: "EqualsOverloaded",
         default: true,
         description: "an equals method whose one parameter is typed other than Object, so it overloads equals instead of overriding it",
-        why: "`equals(Point p)` is a new method, not an override: `==`, collections and maps still call `equals(Object)` and never see it.",
+        why: "`equals(Point p)` is a new method, not an override: `contains`, map and set lookups, and `==` with anything but a `Point`, still call `equals(Object)` and never see it.",
         bad: "class Point {\n    int x\n    boolean equals(Point p) { p.x == x }\n    int hashCode() { x }\n}",
         good: "class Point {\n    int x\n    boolean equals(Object o) { o instanceof Point && o.x == x }\n    int hashCode() { x }\n}",
         fixable: false,
@@ -1489,7 +1489,7 @@ fn method(src: &str, m: Node, v: &mut Vec<Violation>) {
     {
         v.push(at_name(
             "EqualsOverloaded",
-            "This equals() takes a typed parameter, so it overloads equals instead of overriding it, and == and collections ignore it; declare equals(Object)".into(),
+            "This equals() takes a typed parameter, so it overloads equals instead of overriding it, and contains and map or set lookups ignore it; declare equals(Object)".into(),
         ));
     }
     let lower = name.to_ascii_lowercase();
@@ -2616,15 +2616,20 @@ fn if_chain(src: &str, n: Node, chained: &mut HashSet<usize>, v: &mut Vec<Violat
     let mut seen = HashSet::new();
     let mut cur = Some(n);
     while let Some(i) = cur.filter(|i| i.kind() == "if_statement") {
-        if let Some(c) = i.child_by_field_name("condition").map(unparen)
-            && let Some(tokens) = code_tokens(src, c)
-            && !seen.insert(tokens)
-        {
-            v.push(at(
-                    c,
-                    "DuplicateCondition",
-                    format!("An earlier branch of this if/else chain already tests `{}`, so this branch never runs", text(unparen(c), src)),
-                ));
+        if let Some(c) = i.child_by_field_name("condition").map(unparen) {
+            match code_tokens(src, c) {
+                Some(tokens) => {
+                    if !seen.insert(tokens) {
+                        v.push(at(
+                            c,
+                            "DuplicateCondition",
+                            format!("An earlier branch of this if/else chain already tests `{}`, so this branch never runs", text(unparen(c), src)),
+                        ));
+                    }
+                }
+                // it may change what the conditions before it tested (`(x = y()) && q`, #309)
+                None => seen.clear(),
+            }
         }
         let alt = i.child_by_field_name("alternative");
         if let Some(a) = alt.filter(|a| a.kind() == "if_statement") {
@@ -3009,6 +3014,9 @@ mod tests {
         assert_eq!(rules(src, "DuplicateCondition"), vec![1, 2, 5]);
         let src = "if (it.next() == 'a') { f() } else if (it.next() == 'a') { g() }\nif (q.poll() != null) { f() } else if (q.poll() != null) { g() }\nif (i++ < 3) { f() } else if (i++ < 3) { g() }\nif (m.find()) { f() } else if (m.find()) { g() }\n";
         assert_eq!(rules(src, "DuplicateCondition"), vec![4]);
+        // #309: a condition between them changes the answer; one after them doesn't
+        let src = "if (x) { f() } else if ((x = y()) && q) { g() } else if (x) { h() }\nif (x) { f() } else if (x) { g() } else if ((x = y())) { h() }\n";
+        assert_eq!(rules(src, "DuplicateCondition"), vec![2]);
         let deep = format!(
             "if (a == {}x{}) {{ f() }}\n",
             "(".repeat(50_000),
