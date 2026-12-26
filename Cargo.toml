@@ -12,7 +12,7 @@ categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/grammar", "/build.rs", "/tests", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
-tree-sitter = "0.26"
+tree-sitter = "0.27"
 toml = "1.2"
 # The Groovy grammar is vendored in grammar/ and compiled by build.rs; grammar/README.md
 # says where it comes from and how to update it.
