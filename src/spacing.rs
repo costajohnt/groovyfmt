@@ -46,8 +46,8 @@ struct Gap {
 /// A leaf token: a node without children, or a whole string or comment.
 struct Tok<'t> {
     node: Node<'t>,
-    parent: &'static str,
-    field: Option<&'static str>,
+    parent: &'t str,
+    field: Option<&'t str>,
     /// in a `where:` block
     table: bool,
     /// a brace of a closure that stands alone as a statement or follows `$`
@@ -76,7 +76,7 @@ fn is_table(n: Node, src: &str, after_where: &mut bool) -> bool {
 
 /// An ancestor on the walk: the node, its field in its parent, whether it is a table row,
 /// and whether a `where:` label came among its children so far.
-type Anc<'t> = (Node<'t>, Option<&'static str>, bool, bool);
+type Anc<'t> = (Node<'t>, Option<&'t str>, bool, bool);
 
 /// Every gap between two tokens on the same line, in source order.
 fn gaps(src: &str, tree: &Tree) -> Vec<Gap> {

@@ -1884,7 +1884,7 @@ fn parent_past_parens(n: Node) -> Option<Node> {
     up
 }
 
-fn operator(n: Node) -> &'static str {
+fn operator<'a>(n: Node<'a>) -> &'a str {
     n.child_by_field_name("operator").map_or("", |o| o.kind())
 }
 
@@ -2239,7 +2239,7 @@ fn env_boolean(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// The tokens of `n` with its tree shape, comments and layout aside: equal for the same code.
 /// `None` when the code may give a different answer each time it runs (`it.next()`,
 /// `queue.poll()`, `i++`), so a repeat of it isn't dead.
-fn code_tokens<'a>(src: &'a str, n: Node) -> Option<Vec<&'a str>> {
+fn code_tokens<'a>(src: &'a str, n: Node<'a>) -> Option<Vec<&'a str>> {
     let mut out = Vec::new();
     let mut pure = true;
     crate::preorder(n, |d| {
