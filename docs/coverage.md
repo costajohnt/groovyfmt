@@ -2,23 +2,25 @@
 
 groovyfmt only touches files it can parse.
 
-- On a corpus of 23,766 files from grails-core, groovy, gradle, spock, CodeNarc, nextflow and Jenkins pipeline repositories, 99.6% parse cleanly (85 files are skipped).
-- On [OpenBoxes](https://github.com/openboxes/openboxes), a production Grails application that isn't in the corpus, 99.5% of its 1,327 files do.
+- On a corpus of 24,019 files from grails-core, groovy, gradle, spock, CodeNarc, nextflow and a Jenkins pipeline library, 99.6% parse cleanly (84 files are skipped).
+- On [OpenBoxes](https://github.com/openboxes/openboxes), a production Grails application that isn't in the corpus, 99.5% of its 1,386 files do.
+
+Measured on 2026-12-26 with the development version after 0.32.1.
 
 ## What still fails
 
-The counts on this page predate the latest grammar fixes, so a few of these files may parse by now.
+Of the 84 corpus files still skipped, 73 aren't Groovy source:
 
-Of the 85 corpus files still skipped, 80 aren't Groovy source:
-
-- 70 Grails, Gradle and CodeNarc templates with `@artifact.package@`, `<% %>` or `${className}` placeholders
+- 63 Grails, Gradle and CodeNarc templates with `@artifact.package@`, `<% %>` or `${className}` placeholders
 - 9 Spock AST snapshots
 - 1 deliberately broken groovydoc fixture
 
-The rest use forms the grammar doesn't parse yet, such as:
+The other 11 are in the groovy repository's development branch:
 
-- Groovy 5 list patterns (`case [var only] ->`) and map destructuring (`def (from: a, to: b) = r`)
+- 7 tests of GINQ, whose queries nest a query in parentheses or end in a window's `over(partitionby … orderby …)`
+- Groovy 5 list patterns (`case [var only] ->`) and map destructuring (`def (from: a, to: b) = r`), one file each
 - a spread first command argument (`bridgedClasses *list, 'x'`)
+- a closure that only throws in a GString (`"${-> throw e}"`)
 
 One Groovy 2.4 form is left out on purpose: a declaration as an argument, `new StringReader(String s = 'abc')` or `foo(String s = 'abc')`. Groovy 3 and 4 reject the first, and their grammars read the second as a command call, `foo(String(s = 'abc'))`, so reading it as a declaration would be wrong there. A file with either is skipped; declaring the variable on its own line before the call works in every version.
 
