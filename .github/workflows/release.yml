@@ -103,13 +103,19 @@ jobs:
           set -- groovyfmt-v*.tar.gz groovyfmt-v*.zip
           printf '%s\n' "$@"
           test "$#" -eq 5
+          # npm, Docker and the action read these
+          sums=(groovyfmt-v*.sha256)
+          test "${#sums[@]}" -eq 5
           # and the VS Code extension and JetBrains plugin from the jobs above
           vsix=(groovyfmt-*.vsix)
           test "${vsix[*]}" = "groovyfmt-${GITHUB_REF_NAME#v}.vsix"
           jetbrains=(groovyfmt-jetbrains-*.zip)
           test "${jetbrains[*]}" = "groovyfmt-jetbrains-${GITHUB_REF_NAME#v}.zip"
           # Immutable releases: every asset goes up here, since none can be added once published.
-          gh release create "$GITHUB_REF_NAME" groovyfmt-v*.tar.gz* groovyfmt-v*.zip* "${vsix[@]}" "${jetbrains[@]}" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          # a prerelease isn't the latest release, which the action and CI look for
+          kind=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then kind=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" ${kind[@]+"${kind[@]}"} groovyfmt-v*.tar.gz* groovyfmt-v*.zip* "${vsix[@]}" "${jetbrains[@]}" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
 
   # The release JetBrains plugin zip, carrying the SHA-256 of this run's archives
   # (groovyfmt-checksums.properties). The plugin downloads groovyfmt only against those, never
@@ -390,7 +396,11 @@ jobs:
         env:
           GRADLE_PUBLISH_KEY: ${{ secrets.GRADLE_PUBLISH_KEY }}
           GRADLE_PUBLISH_SECRET: ${{ secrets.GRADLE_PUBLISH_SECRET }}
-        run: ./gradlew --no-daemon "-PgroovyfmtArchives=$RUNNER_TEMP/archives" publishPlugins
+        run: |
+          set -euo pipefail
+          # the portal offers its newest version as the current one
+          if [[ $GITHUB_REF_NAME == *-* ]]; then echo "$GITHUB_REF_NAME is a prerelease: not published"; exit 0; fi
+          ./gradlew --no-daemon "-PgroovyfmtArchives=$RUNNER_TEMP/archives" publishPlugins
 
   # Off until the repository variable PUBLISH_VSCODE is 'true'. Needs the Marketplace
   # publisher costajohnt with a trusted publishing policy for this workflow, or else
