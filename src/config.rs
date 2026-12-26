@@ -229,7 +229,8 @@ impl Config {
                 "groovyfmt: warning: {name}: unknown lint rule `{rule}` ignored (from a newer groovyfmt? --strict makes it an error)"
             );
             if !warned.contains(&w) {
-                eprintln!("{w}");
+                // the rule name is the repository's text
+                eprintln!("{}", crate::printable(&w));
                 warned.push(w);
             }
         }

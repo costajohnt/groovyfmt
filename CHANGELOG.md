@@ -5,6 +5,11 @@
 ### Fixed
 
 - GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
+- Four gaps in how groovyfmt treats a repository it doesn't trust. ([#310](https://github.com/costajohnt/groovyfmt/issues/310))
+  - The warning about an unknown lint rule escapes the rule's name, as every other message does.
+  - Bidirectional text controls and U+2028/2029 in file names and messages are escaped, and `--diff` withholds a patch whose code holds one that reorders text.
+  - A SARIF message can't hold a link from quoted source.
+  - `--changed-since` doesn't run the repository's `core.fsmonitor` command or git hooks.
 - `--lint --fix` no longer makes five changes that broke or altered code. ([#308](https://github.com/costajohnt/groovyfmt/issues/308))
   - UnnecessarySemicolon keeps the `;` in `static FOO;` before a constructor or an unmodified method, and in `def FOO;` before a call. Without it, Groovy 3 and 4 read one method returning type `FOO`.
   - GradleSpaceAssignment leaves `version '1.0'` alone when the script declares its own `version` method with a parameter.

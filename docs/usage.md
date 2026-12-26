@@ -112,8 +112,8 @@ The diff names files `a/<path>` and `b/<path>` as the text output names them, so
 
 A diff has to print file content as it is. So a `# groovyfmt: <path>: diff not shown` line takes the place of the diff (both tools skip it) for a file when:
 
-- its name holds a control character, `"` or `\`
-- its diff would print a control character other than a tab, `##[`, or a line starting with `::`
+- its name holds a control character, a bidirectional text control, `"` or `\`
+- its diff would print a control character other than a tab, a bidirectional embedding, override or isolate (U+202A to U+202E, U+2066 to U+2069), `##[`, or a line starting with `::`
 
 That keeps a file name or content from forging a patch header or acting on a terminal or a CI log. The name is checked before it goes into the `---` and `+++` lines, and the patch is checked as a whole. Files with CR LF line endings diff as they are, since that CR only ends a line. A CR anywhere else withholds the diff.
 
@@ -129,4 +129,4 @@ No line is added or removed. A blank line formatting would drop is emptied inste
 
 `--changed-since <rev>` limits a run (formatting, `--check`, `--lint`, `--syntax`) to files under the working directory that differ from git revision `rev` in the working tree or index, plus untracked files git doesn't ignore. Those files are formatted whole.
 
-It runs `git diff --name-only -z --relative <rev> --` and `git ls-files -z --others --exclude-standard`. `rev` can't start with `-`. A missing git, or a directory outside a repository, is an error (exit 2).
+It runs `git diff --name-only -z --relative <rev> --` and `git ls-files -z --others --exclude-standard`, with the repository's own `core.fsmonitor` and hooks off. `rev` can't start with `-`. A missing git, or a directory outside a repository, is an error (exit 2).
