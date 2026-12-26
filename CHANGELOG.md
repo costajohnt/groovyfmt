@@ -25,6 +25,7 @@
 
 ### Changed
 
+- The Gradle plugin checks the binary it downloads for its own version against a checksum it carries, not the one beside the release. ([#313](https://github.com/costajohnt/groovyfmt/issues/313))
 - `--lint` is faster in large projects. The project-wide scans behind the Spock and unused private member rules use every core, and the Spock scan doesn't run when every Spock rule and UnusedSuppression are off. `--lint --fix` no longer lints a file a second time when it has nothing to fix. ([#316](https://github.com/costajohnt/groovyfmt/issues/316))
 - The language server skips the diagnostics of a change when a newer one of the same document is already waiting, so it keeps up with typing in a large file. After a save it parses only the files that changed for the Spock rules, not the whole project. A client that supports `codeAction/resolve` gets a fix's edit when the user picks it, so moving the cursor no longer works out every fix. ([#317](https://github.com/costajohnt/groovyfmt/issues/317))
 

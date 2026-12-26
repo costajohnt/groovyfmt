@@ -272,10 +272,10 @@ class IntegrationTest : UsefulTestCase() {
             LanguageServerManager.getInstance(fixture.project).getServerStatus(SERVER_ID) == ServerStatus.started
         }
         val staleBefore = service.staleRestarts
-        val first = service.restart()
+        // resolved to the binary before the plugin is turned off, or it isn't superseded at all
+        service.restart().get(30, TimeUnit.SECONDS)
         GroovyfmtSettings.get().enabled = false
         val second = service.restart()
-        first.get(30, TimeUnit.SECONDS)
         second.get(30, TimeUnit.SECONDS)
         repeat(20) {
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue()

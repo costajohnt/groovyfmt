@@ -15,7 +15,19 @@ on:
   push:
     branches: [main]
   # release.yml calls this workflow, so a tag publishes only if every job here passes.
+  # Its outputs are the SHA-256 of each archive, straight from the job that built it.
   workflow_call:
+    outputs:
+      x86_64-unknown-linux-musl:
+        value: ${{ jobs.build.outputs['x86_64-unknown-linux-musl'] }}
+      aarch64-unknown-linux-musl:
+        value: ${{ jobs.build.outputs['aarch64-unknown-linux-musl'] }}
+      aarch64-apple-darwin:
+        value: ${{ jobs.build.outputs['aarch64-apple-darwin'] }}
+      x86_64-apple-darwin:
+        value: ${{ jobs.build.outputs['x86_64-apple-darwin'] }}
+      x86_64-pc-windows-gnu:
+        value: ${{ jobs.build.outputs['x86_64-pc-windows-gnu'] }}
   workflow_dispatch:
 
 permissions:
@@ -30,7 +42,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -72,7 +84,7 @@ jobs:
     name: test (Rust 1.90.0)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -100,10 +112,17 @@ jobs:
         exclude:
           - target: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'none' || 'aarch64-apple-darwin' }}
           - target: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'none' || 'x86_64-apple-darwin' }}
+    # each job of the matrix sets its own target's
+    outputs:
+      x86_64-unknown-linux-musl: ${{ steps.package.outputs['x86_64-unknown-linux-musl'] }}
+      aarch64-unknown-linux-musl: ${{ steps.package.outputs['aarch64-unknown-linux-musl'] }}
+      aarch64-apple-darwin: ${{ steps.package.outputs['aarch64-apple-darwin'] }}
+      x86_64-apple-darwin: ${{ steps.package.outputs['x86_64-apple-darwin'] }}
+      x86_64-pc-windows-gnu: ${{ steps.package.outputs['x86_64-pc-windows-gnu'] }}
     env:
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -166,11 +185,12 @@ jobs:
           $run "$bin" "$RUNNER_TEMP/A.groovy"
           $run "$bin" --check "$RUNNER_TEMP/A.groovy"
           cat "$RUNNER_TEMP/A.groovy"
+      # Named as this version's release would be, so the channels job can use them.
       - name: Package
+        id: package
         shell: bash
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then label=$GITHUB_REF_NAME; else label=dev; fi
-          name=groovyfmt-$label-$TARGET
+          name=groovyfmt-v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)-$TARGET
           mkdir "$name"
           case $TARGET in
             *windows*)
@@ -182,7 +202,8 @@ jobs:
               tar -czf "$name.tar.gz" "$name"
               shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" ;;
           esac
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          echo "$TARGET=$(cut -d ' ' -f 1 "$name".*.sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
           path: |
@@ -203,14 +224,14 @@ jobs:
       run:
         working-directory: editors/vscode
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Version matches Cargo.toml
@@ -240,7 +261,7 @@ jobs:
           unzip -l "$vsix"
           # bundled: no node_modules in the package
           if unzip -l "$vsix" | grep -q node_modules; then exit 1; fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vscode-extension
           path: editors/vscode/groovyfmt-*.vsix
@@ -261,15 +282,15 @@ jobs:
       run:
         working-directory: editors/jetbrains
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21.0.13
@@ -299,10 +320,95 @@ jobs:
           unzip -p plugin.jar META-INF/plugin.xml | grep -F "<version>$version</version>"
           if unzip -l plugin.jar | grep -q groovyfmt-checksums.properties; then exit 1; fi
           if unzip -l "$zip" | grep -q kotlin-stdlib; then exit 1; fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jetbrains-plugin
           path: editors/jetbrains/build/distributions/groovyfmt-jetbrains-*.zip
+
+  # The install channels on this commit's own archives, so a change to the archives or the
+  # command line that breaks one shows here and not after a release. The jobs below run each
+  # against the latest release, as users have it. The action isn't here: it only installs
+  # from a release.
+  channels:
+    name: channels (this commit)
+    if: github.ref_type != 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,aarch64-apple-darwin,x86_64-apple-darwin,x86_64-pc-windows-gnu}"
+          merge-multiple: true
+          path: archives
+      - name: The archives are the ones the build jobs made
+        env:
+          DIGESTS: ${{ toJSON(needs.build.outputs) }}
+        run: .github/scripts/verify-archives.sh archives 3
+      # The macOS targets aren't built on a pull request. The channels need all five, so the
+      # Linux binary stands in, under their names.
+      - name: Stand-ins for the targets not built
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          cd archives
+          tar -xzf "groovyfmt-v$version-x86_64-unknown-linux-musl.tar.gz" -C "$RUNNER_TEMP"
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            name=groovyfmt-v$version-$target
+            if [ -f "$name.tar.gz" ]; then continue; fi
+            cp -R "$RUNNER_TEMP/groovyfmt-v$version-x86_64-unknown-linux-musl" "$RUNNER_TEMP/$name"
+            tar -czf "$name.tar.gz" -C "$RUNNER_TEMP" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
+          ls -l
+      - name: npm
+        run: |
+          set -euxo pipefail
+          node npm/build.mjs "$VERSION" archives
+          for dir in npm/dist/*/; do npm pack "./$dir" --pack-destination "$RUNNER_TEMP"; done
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/prefix" \
+            "$RUNNER_TEMP/groovyfmt-$VERSION.tgz" "$RUNNER_TEMP/groovyfmt-linux-x64-$VERSION.tgz"
+          .github/scripts/try-groovyfmt.sh "$VERSION" "$RUNNER_TEMP/prefix/node_modules/.bin/groovyfmt"
+      - name: Homebrew
+        run: |
+          set -euxo pipefail
+          packaging/homebrew/render.sh "$VERSION" archives > "$RUNNER_TEMP/groovyfmt.rb"
+          ruby -c "$RUNNER_TEMP/groovyfmt.rb"
+          if grep -q '@' "$RUNNER_TEMP/groovyfmt.rb"; then exit 1; fi
+      - name: Docker
+        run: |
+          set -euxo pipefail
+          packaging/docker/context.sh archives "$RUNNER_TEMP/ctx"
+          docker buildx create --use --driver docker-container
+          docker buildx build --load -t groovyfmt:ci -f Dockerfile "$RUNNER_TEMP/ctx"
+          .github/scripts/try-groovyfmt.sh "$VERSION" docker run --rm -v "$PWD/try:/work" groovyfmt:ci
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17.0.21
+      # Embeds the archives' checksums, as the published plugin does.
+      - name: Gradle plugin
+        env:
+          # from the environment, so the included build has it too
+          ORG_GRADLE_PROJECT_groovyfmtArchives: ${{ github.workspace }}/archives
+        run: |
+          set -euxo pipefail
+          release=$RUNNER_TEMP/release
+          mkdir -p "$release" "$RUNNER_TEMP/sample/src"
+          cp -R archives "$release/v$VERSION"
+          # the embedded checksums decide, so the ones beside the archives must not matter
+          rm "$release/v$VERSION"/*.sha256
+          cd "$RUNNER_TEMP/sample"
+          printf "pluginManagement {\n    includeBuild '%s'\n}\nrootProject.name = 'sample'\n" "$GITHUB_WORKSPACE/gradle-plugin" > settings.gradle
+          printf "plugins {\n    id 'base'\n    id 'io.github.costajohnt.groovyfmt'\n}\n" > build.gradle
+          printf 'class A {\ndef f() {\nprintln 1\n}\n}\n' > src/A.groovy
+          gradle() { "$GITHUB_WORKSPACE/gradle-plugin/gradlew" --no-daemon "-Pgroovyfmt.internal.downloadBaseUrl=file://$release/" "$@"; }
+          if gradle groovyfmtCheck; then exit 1; fi
+          gradle groovyfmtFormat
+          gradle check
 
   # The install channels (action.yml, npm/, packaging/, Dockerfile), each run
   # against the latest published release so none of them can rot. Skipped when
@@ -319,7 +425,7 @@ jobs:
         exclude:
           - os: ${{ github.event_name == 'workflow_dispatch' && 'none' || 'macos-latest' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: |
@@ -404,7 +510,7 @@ jobs:
         exclude:
           - os: ${{ github.event_name == 'workflow_dispatch' && 'none' || 'macos-latest' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build, pack and install the packages from the latest release
@@ -435,7 +541,7 @@ jobs:
     if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Render the formula for the latest release
@@ -459,7 +565,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build the image from the latest release and run it
@@ -492,11 +598,11 @@ jobs:
       run:
         working-directory: gradle-plugin
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17.0.21
