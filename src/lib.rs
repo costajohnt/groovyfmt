@@ -843,6 +843,7 @@ mod tests {
             ("p++", "Map<A, B> r = [:]"),
             ("if (k) {\n  F<A> f = a -> a.b()", "  b(f)\n}"),
             ("def k() {\n  println x", "  (a)\n}"),
+            ("k {\n  delete tree(d) { f ->\n    a()", "    b()\n  }\n}"),
         ] {
             let shape = |end: &str| {
                 let src = format!("{first}{end}\n{next}\n");

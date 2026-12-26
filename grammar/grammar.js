@@ -3113,17 +3113,17 @@ module.exports = grammar({
     // lambda, `{ Map<K, V> m, int n -> }` not `Map<K, V> m, int` and `n -> `,
     // as Groovy 2.4, 3 and 4 read it. 2, not 1: a default value costs its
     // parameter 1, and the declaration's reading has defaults only before a `,`.
-    closure_parameters: $ => seq(
-      optional(seq(
-        // outweighs a default's -12: `{ Map m = [:], Closure c ->`
-        repeat(prec.dynamic(17, seq($.closure_parameter, ','))),
-        choice(
-          $.closure_parameter,
-          alias($._closure_parameter_name_default, $.closure_parameter),
-        ),
-      )),
-      '->',
-    ),
+    // prec.dynamic: 60 outweighs a block's 50, so `delete tree(d) { f -> … }` in a
+    // closure stays a call and isn't a method with a lambda in its body. Not for a name
+    // as the default, which in a block is a lambda: `if (c) { T f = a -> b }`.
+    closure_parameters: $ => {
+      // outweighs a default's -72: `{ Map m = [:], Closure c ->`
+      const before = repeat(prec.dynamic(77, seq($.closure_parameter, ',')));
+      return choice(
+        prec.dynamic(60, seq(optional(seq(before, $.closure_parameter)), '->')),
+        seq(before, alias($._closure_parameter_name_default, $.closure_parameter), '->'),
+      );
+    },
 
     // The last parameter with a name as its default, `{ a, List<String> e = g -> e }`:
     // the `->` after the name is the closure's, not a lambda's `g -> e`, as Groovy
@@ -3179,7 +3179,7 @@ module.exports = grammar({
       )),
       // It loses to a lambda as the assigned value: `if (c) { x = (T v) -> v }` holds an
       // assignment, not a closure with the default `(T v)`.
-      prec.dynamic(-12, seq(
+      prec.dynamic(-72, seq(
         optional('final'),
         optional(choice('def', field('type', choice($._type, $.varargs_type)))),
         field('name', choice($.identifier, alias('as', $.identifier))),
@@ -3195,7 +3195,7 @@ module.exports = grammar({
     // where a declaration may start, the scanner takes that `(` for a lambda's
     // (`_command_lambda_open`, as in `File f = d () -> 1`), but Groovy 2.4, 3 and 4
     // read the closure's parameter. prec.dynamic: it outweighs that reading.
-    _closure_default_call: $ => prec.dynamic(30, seq(
+    _closure_default_call: $ => prec.dynamic(90, seq(
       field('function', choice($.identifier, $.field_access)),
       field('arguments', alias($._closure_default_arguments, $.argument_list)),
     )),

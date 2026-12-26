@@ -1627,7 +1627,14 @@ bool tree_sitter_groovy_external_scanner_scan(
                 unsigned len = read_word(lexer, word, sizeof(word));
                 if ((len == 2 && memcmp(word, "in", 2) == 0)
                     || (len == 10 && memcmp(word, "instanceof", 10) == 0)) {
-                    return false;
+                    int32_t n = lexer->lookahead;
+                    if (len == 10 || !valid_symbols[NOT_IN_OPEN]
+                        || (n != '[' && n != '(' && n != '{')) {
+                        return false;
+                    }
+                    lexer->mark_end(lexer);
+                    lexer->result_symbol = NOT_IN_OPEN;
+                    return true;
                 }
                 lexer->result_symbol = LINE_BREAK;
                 return true;
