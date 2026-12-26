@@ -87,6 +87,11 @@ pub fn has_shape(t: &Tree, want: &[(u16, Option<u16>, usize)]) -> bool {
     same && i == want.len()
 }
 
+/// The characters of `s` that aren't whitespace: equal for two texts that differ only in it.
+pub fn non_whitespace(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().filter(|c| !c.is_whitespace())
+}
+
 /// Whether `out` (parsed as `out_tree`) is `src` (parsed as `tree`) with only whitespace
 /// changed: it parses, and has the same tokens and, with `same_shape`, the same tree.
 pub fn whitespace_only(

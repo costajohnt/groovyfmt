@@ -61,6 +61,7 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
     out
 }
 
+mod ast;
 mod basic;
 mod elsewhere;
 mod general;
@@ -71,7 +72,6 @@ mod spock;
 mod suppress;
 mod unused;
 
-use basic::unparen;
 pub use elsewhere::{Context, Projects};
 use general::{
     constant_value, has_interpolation, import_has, is_empty_block, is_literal, rebound, words,

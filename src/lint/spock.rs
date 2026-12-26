@@ -235,7 +235,7 @@ pub(super) fn class(
                     imports_spock(src)
                         && !body.named_children(&mut body.walk()).any(|m| {
                             m.kind() == "method_declaration"
-                                && super::basic::annotations(src, m).contains(&"Test")
+                                && super::ast::annotations(src, m).contains(&"Test")
                         })
                 })
             };

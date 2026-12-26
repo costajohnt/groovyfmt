@@ -14,7 +14,8 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::{Rule, Violation, at, constant_value, has_interpolation, unparen};
+use super::ast::{Call, call, statements, unparen};
+use super::{Rule, Violation, at, constant_value, has_interpolation};
 use crate::text;
 use std::collections::HashSet;
 use std::path::Path;
@@ -267,111 +268,6 @@ const RUNS: &[&str] = &["steps", "stages", "parallel", "matrix"];
 /// `anyOf`) aren't checked: the checks recurse, and a worker thread's stack is 2 MiB.
 /// Real pipelines nest a few levels.
 const MAX_DEPTH: usize = 64;
-
-/// A statement read as a method call: `name args`, `name(args)`, `name(args) { body }`,
-/// `name { body }` or a bare `name`.
-pub(super) struct Call<'a> {
-    pub node: Node<'a>,
-    pub name: &'a str,
-    /// Arguments, not counting a trailing closure.
-    pub args: Vec<Node<'a>>,
-    /// The trailing closure.
-    pub body: Option<Node<'a>>,
-}
-
-pub(super) fn call<'a>(n: Node<'a>, src: &'a str) -> Option<Call<'a>> {
-    let mut args = Vec::new();
-    let name = match n.kind() {
-        "command_chain" => {
-            let mut c = n.walk();
-            args.extend(n.children_by_field_name("argument", &mut c));
-            let r = n.child_by_field_name("receiver")?;
-            this_qualified(r, src).unwrap_or(r)
-        }
-        "expression_statement" => {
-            let e = n.named_child(0)?;
-            match e.kind() {
-                "identifier" => {
-                    args.extend(glued(n).and_then(|g| {
-                        if g.kind() == "expression_statement" {
-                            g.named_child(0)
-                        } else {
-                            Some(g)
-                        }
-                    }));
-                    e
-                }
-                "method_invocation" => {
-                    let f = e.child_by_field_name("function")?;
-                    let f = if f.kind() == "identifier" {
-                        f
-                    } else {
-                        this_qualified(f, src)?
-                    };
-                    if let Some(a) = e.child_by_field_name("arguments") {
-                        let mut c = a.walk();
-                        args.extend(
-                            a.named_children(&mut c)
-                                .filter(|x| !x.kind().contains("comment")),
-                        );
-                    }
-                    args.extend(e.child_by_field_name("closure"));
-                    f
-                }
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-    let body = if args.last().is_some_and(|a| a.kind() == "closure") {
-        args.pop()
-    } else {
-        None
-    };
-    Some(Call {
-        node: n,
-        name: text(name, src),
-        args,
-        body,
-    })
-}
-
-/// `name` in `this.name`, which is the same call as `name` (`this.agent any`, `this.steps { }`).
-fn this_qualified<'a>(n: Node<'a>, src: &str) -> Option<Node<'a>> {
-    (n.kind() == "field_access"
-        && n.child_by_field_name("object")
-            .is_some_and(|o| text(o, src) == "this"))
-    .then(|| n.child_by_field_name("field"))
-    .flatten()
-    .filter(|f| f.kind() == "identifier")
-}
-
-/// The grammar reads a command whose argument is an identifier or a method call, `agent any`
-/// or `compile project(':a')`, as two statements, `agent` and `any`. This is the second one:
-/// the statement right after a bare identifier, on the same line.
-fn glued(n: Node) -> Option<Node> {
-    let next = n.next_named_sibling()?;
-    (n.kind() == "expression_statement"
-        && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
-        && !next.kind().contains("comment")
-        && next.start_position().row == n.end_position().row
-        // `n` isn't itself the second half: in `agent none; steps { }`, `none` takes no argument
-        && n.prev_named_sibling().and_then(glued) != Some(n))
-    .then_some(next)
-}
-
-/// The statements of a closure, without comments, and without the second half of a
-/// command the grammar split in two (`glued`).
-pub(super) fn statements(body: Node) -> Vec<Node> {
-    let mut c = body.walk();
-    body.named_children(&mut c)
-        .filter(|s| {
-            !s.kind().contains("comment")
-                && s.kind() != "closure_parameters"
-                && s.prev_named_sibling().and_then(glued) != Some(*s)
-        })
-        .collect()
-}
 
 /// The first line of a statement, for messages.
 fn head<'a>(n: Node, src: &'a str) -> &'a str {

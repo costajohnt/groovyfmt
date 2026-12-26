@@ -7,7 +7,7 @@
 //! Every occurrence is indexed once, so the rules stay linear in the file's size: a local's
 //! uses are found by binary search over the positions of its name.
 
-use super::basic::{annotations, has_modifier, is_method};
+use super::ast::{annotations, has_modifier, is_method};
 use super::{Rule, Violation, at, words};
 use crate::text;
 use std::collections::{HashMap, HashSet};

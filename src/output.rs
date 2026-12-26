@@ -6,6 +6,7 @@ use crate::syntax::{self, SyntaxError};
 use crate::{diff, display_path, lint, printable, unsafe_char};
 use std::io::Write;
 use std::path::Path;
+use std::time::Instant;
 /// `--output-format`: report lines as text or as GitHub Actions workflow commands, or one
 /// JSON or SARIF document on stdout instead.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -165,15 +166,25 @@ pub struct Out {
     files: Vec<FileReport>,
     /// More counts for the JSON summary
     pub extra: Vec<(&'static str, usize)>,
+    /// Name each skipped file, with where it failed to parse (`-v` or `--strict`, as text)
+    pub listed: bool,
+    pub skipped: usize,
+    /// A file couldn't be read or written, so the run fails with 2
+    pub failed: bool,
 }
 
 impl Out {
-    pub fn new(format: OutputFormat) -> Out {
-        Out {
+    pub fn new(format: OutputFormat, listed: bool) -> Out {
+        let mut out = Out {
             format,
             files: Vec::new(),
             extra: Vec::new(),
-        }
+            listed: false,
+            skipped: 0,
+            failed: false,
+        };
+        out.listed = listed && out.text();
+        out
     }
 
     /// Report lines, as text or GitHub workflow commands, rather than one document.
@@ -198,13 +209,51 @@ impl Out {
         }
     }
 
-    /// `e` names the file first (`read` errors) or not (write errors); the record doesn't.
+    /// A file that couldn't be handled. `e` names it first (`read` errors) or not (write
+    /// errors); the line on stderr always does, and the record doesn't.
     pub fn error(&mut self, path: &Path, e: &str) {
-        let e = e.strip_prefix(&format!("{}: ", shown(path))).unwrap_or(e);
-        self.file(path, "error", Some(e), Vec::new());
+        let name = format!("{}: ", shown(path));
+        let why = e.strip_prefix(&name).unwrap_or(e);
+        eprintln!("groovyfmt: {name}{why}");
+        self.failed = true;
+        self.file(path, "error", Some(why), Vec::new());
     }
 
-    pub fn summary(self, line: &str) {
+    /// A file left alone, and where it failed to parse if that is why.
+    pub fn skip(&mut self, path: &Path, why: &str, diag: Diag) {
+        self.skipped += 1;
+        if self.listed {
+            eprintln!("skipped {}: {why}", shown(path));
+            report_syntax(&shown(path), &diag, false, to_stderr);
+        }
+        self.file(path, "skipped", Some(why), parse_diagnostics(diag));
+    }
+
+    /// The summary line, with the files skipped and, given `since`, the time taken; and the
+    /// exit status: 2 after an error, 1 when something was `found` or, if `strict`, skipped.
+    pub fn finish(
+        self,
+        mut line: String,
+        since: Option<Instant>,
+        found: bool,
+        strict: bool,
+    ) -> i32 {
+        let (failed, skipped) = (self.failed, self.skipped);
+        if skipped > 0 {
+            line += &format!(", {skipped} skipped (-v shows why)");
+        }
+        if let Some(t) = since {
+            line += &format!(" in {:.2}s", t.elapsed().as_secs_f64());
+        }
+        self.summary(&line);
+        if failed {
+            2
+        } else {
+            i32::from(found || (strict && skipped > 0))
+        }
+    }
+
+    fn summary(self, line: &str) {
         let doc = match self.format {
             OutputFormat::Text | OutputFormat::Github => return eprintln!("{line}"),
             OutputFormat::Json => report::json_with(&self.files, &self.extra),
