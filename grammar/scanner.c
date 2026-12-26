@@ -102,6 +102,16 @@ static unsigned read_word(TSLexer *lexer, char *word, unsigned size) {
     return len;
 }
 
+// Whether the word read into `word` (see read_word) is one of `count` keywords.
+static bool one_of(const char *word, unsigned len, const char *const *words, unsigned count) {
+    for (unsigned i = 0; i < count; i++) {
+        if (strlen(words[i]) == len && memcmp(word, words[i], len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Whether a name may be a command call's one argument: not one of the
 // operators `as`, `in` and `instanceof`, nor `case` or `default`.
 static bool is_name_argument(const char *word, unsigned len) {
@@ -1659,19 +1669,25 @@ bool tree_sitter_groovy_external_scanner_scan(
                 while (is_whitespace(lexer->lookahead)) {
                     advance(lexer);
                 }
-                if (lexer->lookahead != '@') {
-                    static const char *const after[] = {
-                        "class", "interface", "trait", "record", "enum", "non",
-                        "final", "abstract", "static", "public", "private",
-                        "protected", "strictfp",
-                    };
+                // Past the modifiers a type has to follow: in `boolean sealed` then
+                // `private A() { }`, a field named `sealed` ends at its line.
+                static const char *const modifiers[] = {
+                    "final", "abstract", "static", "public", "private", "protected",
+                    "strictfp",
+                };
+                static const char *const types[] = {
+                    "class", "interface", "trait", "record", "enum", "non",
+                };
+                while (lexer->lookahead != '@') {
                     len = read_word(lexer, word, sizeof(word));
-                    bool keyword = false;
-                    for (unsigned i = 0; i < sizeof(after) / sizeof(after[0]) && !keyword; i++) {
-                        keyword = strlen(after[i]) == len && memcmp(word, after[i], len) == 0;
+                    if (one_of(word, len, types, sizeof(types) / sizeof(types[0]))) {
+                        break;
                     }
-                    if (!keyword) {
+                    if (!one_of(word, len, modifiers, sizeof(modifiers) / sizeof(modifiers[0]))) {
                         return false;
+                    }
+                    while (is_whitespace(lexer->lookahead)) {
+                        advance(lexer);
                     }
                 }
             } else if (sym == PIPELINE_KEYWORD) {

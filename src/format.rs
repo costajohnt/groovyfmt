@@ -135,6 +135,22 @@ fn format_with(
         Ok(v) => v,
         Err(skip) => return skip,
     };
+    // Trailing spaces can decide how the grammar reads a call that goes on on the next line
+    // (`foo x ` then `? 1 : 2`), so with them gone the tree may be another one, and spacing and
+    // wrapping, which keep the tree, were refused or would be. Start again from this text, whose
+    // tree they do keep; otherwise only a second run would apply them (#312). Not for
+    // `--lines`, whose rows are this text's.
+    let reads_anew = (used.normalize_spacing != style.normalize_spacing
+        || (style.max_line_length.is_some() && !used.normalize_spacing))
+        && out != src
+        && rows.is_none()
+        && !crate::equiv::has_shape(&out_tree, &crate::equiv::shape(&tree, &[]));
+    if reads_anew {
+        return match format_with(&out, style, rows, reindent) {
+            Outcome::Unchanged => Outcome::Formatted(out),
+            other => other,
+        };
+    }
     let out = match style.max_line_length {
         Some(limit) => wrapped(src, &tree, (out, &out_tree), &used, limit, rows, &reindent),
         None => out,
@@ -1041,6 +1057,33 @@ mod tests {
     fn annotation_with_trailing_comment() {
         let src = "class T {\n    @Requires(X) // why\n    def f() {\n        a()\n    }\n}\n";
         assert_eq!(fmt(src), src);
+    }
+
+    #[test]
+    fn a_trailing_space_that_changes_the_parse_doesnt_hold_formatting_back() {
+        // #312: the first run left `y=1`, and the second formatted it
+        let respace = Style {
+            normalize_spacing: true,
+            ..Style::default()
+        };
+        let wrap = Style {
+            max_line_length: Some(40),
+            ..Style::default()
+        };
+        let long = "call(aaaaaaaaaa, bbbbbbbbbb, cccccccccc, dddddddddd)";
+        for next in ["? 1 : 2", "?: 2", ".bar()"] {
+            for (style, line, want) in [
+                (&respace, "y=1", "y = 1"),
+                (&wrap, long, "call(\n        aaaaaaaaaa,"),
+            ] {
+                let src = format!("def f(x) {{\n  foo x \n    {next}\n  {line}\n}}\n");
+                let Outcome::Formatted(out) = format(&src, style) else {
+                    panic!("{src}");
+                };
+                assert!(out.contains(want), "{out}");
+                assert_eq!(format(&out, style), Outcome::Unchanged, "{out}");
+            }
+        }
     }
 
     #[test]

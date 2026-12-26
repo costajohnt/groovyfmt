@@ -19,6 +19,8 @@
 - EqualsOverloaded no longer says `==` ignores a typed `equals`. Groovy calls it when the argument has that type; `contains` and map or set lookups don't. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
 - Small repetitive files no longer take seconds: a `.gradle` file of deeply nested calls or blocks, a method chain over thousands of lines, and thousands of lone `;` or copies of one import. A 3 KB nested `.gradle` file took 12 s to lint. ([#311](https://github.com/costajohnt/groovyfmt/issues/311))
 - A long line of command calls with operators after a braceless `if` (`if (x) o.f a - …`) parses in linear time. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+- `normalize_spacing` and `max_line_length` apply on the first run to a file where a trailing space changed how a call reads (`foo x ` with `? 1 : 2` on the next line). The first run left the file's spacing alone and a second changed it, so `--check` failed after formatting. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+- A field named `sealed` followed by a member with a modifier (`boolean sealed` then `private A() { }`) now parses. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - `normalize_spacing` keeps the space in `(width) - 1`. The grammar reads a cast of `-1`, so it became `(width) -1`. ([#321](https://github.com/costajohnt/groovyfmt/issues/321))
 
 ### Changed
