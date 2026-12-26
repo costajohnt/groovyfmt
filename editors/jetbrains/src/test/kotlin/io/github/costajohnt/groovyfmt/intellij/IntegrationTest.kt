@@ -259,9 +259,9 @@ class IntegrationTest : UsefulTestCase() {
     /**
      * A restart superseded by a later one before its UI step runs must not start the server:
      * here the second turns the plugin off while the server runs. Both resolve before the UI
-     * step of either runs, since this test holds the UI thread. (With LSP4IJ 0.21.0 this also
-     * passes without the plugin's staleness check: its default start options re-enable the
-     * server instead of throwing. It guards the outcome, not that mechanism.)
+     * step of either runs, since this test holds the UI thread. LSP4IJ hides
+     * the outcome (its default start options re-enable the server), so this also checks that
+     * the plugin itself skipped the first restart's step.
      */
     fun testASupersededRestartDoesNotStartTheServer() {
         GroovyfmtSettings.get().path = bin()
@@ -271,16 +271,18 @@ class IntegrationTest : UsefulTestCase() {
         waitFor("the server to start", 60_000) {
             LanguageServerManager.getInstance(fixture.project).getServerStatus(SERVER_ID) == ServerStatus.started
         }
-        val first = service.restart()
+        val staleBefore = service.staleRestarts
+        // resolved to the binary before the plugin is turned off, or it isn't superseded at all
+        service.restart().get(30, TimeUnit.SECONDS)
         GroovyfmtSettings.get().enabled = false
         val second = service.restart()
-        first.get(30, TimeUnit.SECONDS)
         second.get(30, TimeUnit.SECONDS)
         repeat(20) {
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
             Thread.sleep(100)
         }
         assertNull(service.binary)
+        assertEquals(staleBefore + 1, service.staleRestarts)
         assertTrue(LanguageServerManager.getInstance(fixture.project).getServerStatus(SERVER_ID) != ServerStatus.started)
     }
 

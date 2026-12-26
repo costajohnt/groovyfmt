@@ -1159,3 +1159,104 @@ fn a_change_a_newer_one_replaces_is_not_linted() {
     srv.notify("exit", "null");
     assert_eq!(srv.finish().0, Some(0));
 }
+
+#[test]
+fn a_client_that_resolves_gets_edits_only_when_it_asks() {
+    let d = Dir::new("resolve");
+    let u = uri(&d.write("src/A.groovy", MESSY));
+    let mut srv = Server::start(&d.0);
+    let r = srv.result(
+        "initialize",
+        r#"{"capabilities":{"textDocument":{"codeAction":{"dataSupport":true,"resolveSupport":{"properties":["edit"]}}}}}"#,
+    );
+    let provider = r.get("capabilities").get("codeActionProvider");
+    assert_eq!(provider.get("resolveProvider"), &Value::Bool(true));
+    srv.notify("initialized", "{}");
+    srv.open(&u, MESSY);
+    let ask = format!(
+        "{{\"textDocument\":{{\"uri\":{}}},\"range\":{{\"start\":{{\"line\":1,\"character\":3}},\"end\":{{\"line\":1,\"character\":3}}}},\"context\":{{\"diagnostics\":[]}}}}",
+        js(&u)
+    );
+    let actions = srv.result("textDocument/codeAction", &ask);
+    let [one, all] = actions.arr() else {
+        panic!("{actions:?}");
+    };
+    assert!(one.get("edit").is_null() && all.get("edit").is_null());
+    let copy = d.write("src/B.groovy", MESSY);
+    cli(&d.0, &["--lint", "--fix", copy.to_str().unwrap()], "");
+    for (action, want) in [
+        (one, MESSY.replace("import a.Unused\n", "")),
+        (all, std::fs::read_to_string(&copy).unwrap()),
+    ] {
+        let r = srv.result("codeAction/resolve", &json::write(action));
+        for same in ["title", "kind", "diagnostics", "isPreferred", "data"] {
+            assert_eq!(r.get(same), action.get(same), "{same}");
+        }
+        let e = r.get("edit").get("changes").get(&u).arr();
+        assert_eq!(apply(MESSY, e, false), want);
+    }
+    // a single fix with a mangled place isn't taken for the fix of everything
+    let mangled = json::write(one).replace("\"line\":2,\"col\"", "\"line\":2.0,\"col\"");
+    assert_ne!(mangled, json::write(one));
+    let r = srv.request("codeAction/resolve", &mangled);
+    assert_eq!(r.get("error").get("code"), &Value::Num("-32602".into()));
+    // a fix there is nothing for says so
+    let gone = json::write(one).replace("a.Unused", "a.Other");
+    let r = srv.request("codeAction/resolve", &gone);
+    assert_eq!(r.get("error").get("code"), &Value::Num("-32803".into()));
+    // the document changed since: no edit against text the client no longer has
+    srv.notify(
+        "textDocument/didChange",
+        &format!(
+            "{{\"textDocument\":{{\"uri\":{},\"version\":2}},\"contentChanges\":[{{\"text\":\"x = 1\"}}]}}",
+            js(&u)
+        ),
+    );
+    srv.diagnostics(&u);
+    let r = srv.request("codeAction/resolve", &json::write(one));
+    assert_eq!(r.get("error").get("code"), &Value::Num("-32801".into()));
+    let r = srv.request("codeAction/resolve", "{\"title\":\"x\"}");
+    assert_eq!(r.get("error").get("code"), &Value::Num("-32602".into()));
+    srv.result("shutdown", "null");
+    srv.notify("exit", "null");
+    assert_eq!(srv.finish().0, Some(0));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_fails_its_request_and_the_session_goes_on() {
+    let d = Dir::new("panic");
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[]");
+    let r = srv.request("groovyfmt/panic", "null");
+    assert_eq!(r.get("error").get("code"), &Value::Num("-32603".into()));
+    let u = uri(&d.0.join("A.groovy"));
+    assert_eq!(srv.open(&u, MESSY).len(), 6);
+    srv.result("shutdown", "null");
+    srv.notify("exit", "null");
+    let (code, err) = srv.finish();
+    assert_eq!(code, Some(0));
+    assert!(err.contains("asked to"), "{err}");
+}
+
+#[test]
+fn a_baseline_rewritten_on_disk_is_read_again() {
+    let d = Dir::new("baseline-again");
+    let text = "import a.Old\nx = 1\n";
+    let u = uri(&d.write("A.groovy", text));
+    cli(&d.0, &["--lint", "--write-baseline=bl.json"], "");
+    d.write(".groovyfmt.toml", "baseline = \"bl.json\"\n");
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[]");
+    assert!(srv.open(&u, text).is_empty());
+    assert!(srv.open(&u, text).is_empty(), "from the copy kept");
+    let empty = d.write("empty/B.groovy", "x = 1\n");
+    let rewrite = [
+        "--lint",
+        "--write-baseline=empty.json",
+        empty.to_str().unwrap(),
+    ];
+    cli(&d.0, &rewrite, "");
+    std::fs::rename(d.0.join("empty.json"), d.0.join("bl.json")).unwrap();
+    assert_eq!(srv.open(&u, text).len(), 1);
+}

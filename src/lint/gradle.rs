@@ -23,9 +23,9 @@ use tree_sitter::Node;
 
 mod context;
 use context::Build;
-pub(crate) use context::Cache;
 #[cfg(test)]
 use context::MAX_WRAPPER_BYTES;
+pub(crate) use context::{Cache, Stamp, stamp};
 
 pub(super) const RULES: &[Rule] = &[
     // Gradle build scripts (src/lint/gradle.rs)

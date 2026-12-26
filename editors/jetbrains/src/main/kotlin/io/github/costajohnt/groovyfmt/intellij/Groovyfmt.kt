@@ -87,6 +87,11 @@ class GroovyfmtService(val project: Project) : Disposable {
     var lastProblem: String? = null
         private set
 
+    /** Restarts whose UI step a later one had overtaken, for the tests. */
+    @Volatile
+    var staleRestarts = 0
+        private set
+
     /** The notification on show, replaced by the next one: one at a time. */
     @Volatile
     private var notice: Notification? = null
@@ -121,7 +126,11 @@ class GroovyfmtService(val project: Project) : Disposable {
         DumbService.getInstance(project).smartInvokeLater {
             // A later restart may have changed the binary since: then this step is stale, and
             // starting the server could find the plugin turned off.
-            if (project.isDisposed || binary !== found) return@smartInvokeLater
+            if (project.isDisposed) return@smartInvokeLater
+            if (binary !== found) {
+                staleRestarts++
+                return@smartInvokeLater
+            }
             val manager = LanguageServerManager.getInstance(project)
             val running = manager.getServerStatus(SERVER_ID).let { it == ServerStatus.started || it == ServerStatus.starting }
             if (!force && found != null && found == launched && running) return@smartInvokeLater

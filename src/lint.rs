@@ -79,7 +79,7 @@ use general::{
 pub(crate) use general::{
     dollar_names, dotted, hubitat_include, import_name, import_property_names, joins_declaration,
 };
-pub(crate) use gradle::{same_assignment, same_call};
+pub(crate) use gradle::{Stamp, same_assignment, same_call, stamp};
 
 #[derive(Debug, PartialEq)]
 pub struct Violation {
