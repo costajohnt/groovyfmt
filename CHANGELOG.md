@@ -19,6 +19,10 @@
 - EqualsOverloaded no longer says `==` ignores a typed `equals`. Groovy calls it when the argument has that type; `contains` and map or set lookups don't. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
 - Small repetitive files no longer take seconds: a `.gradle` file of deeply nested calls or blocks, a method chain over thousands of lines, and thousands of lone `;` or copies of one import. A 3 KB nested `.gradle` file took 12 s to lint. ([#311](https://github.com/costajohnt/groovyfmt/issues/311))
 
+### Changed
+
+- `--lint` is faster in large projects. The project-wide scans behind the Spock and unused private member rules use every core, and the Spock scan doesn't run when every Spock rule and UnusedSuppression are off. `--lint --fix` no longer lints a file a second time when it has nothing to fix. ([#316](https://github.com/costajohnt/groovyfmt/issues/316))
+
 ## 0.32.1 (2026-12-23)
 
 ### Fixed

@@ -148,7 +148,16 @@ pub fn run(
     projects: &Projects,
 ) -> Result<Vec<Violation>, &'static str> {
     let compile = cfg.gradle_compile_replacement.as_deref();
-    let mut vs = lint_opt_in(path, src, compile, &projects.spec_base(real))?;
+    // only the Spock rules ask about the project's classes, which take a scan of it to know,
+    // and UnusedSuppression, which judges a suppression of a rule that is off too
+    let spock = cfg.rule_enabled("UnusedSuppression")
+        || spock::RULES.iter().any(|r| cfg.rule_enabled(r.name));
+    let cx = if spock {
+        projects.spec_base(real)
+    } else {
+        projects.gradle_context()
+    };
+    let mut vs = lint_opt_in(path, src, compile, &cx)?;
     vs.retain(|v| cfg.rule_enabled(v.rule));
     projects.filter(real, src, &mut vs);
     Ok(vs)

@@ -819,7 +819,17 @@ fn lint_files(
                     && !base.is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
             };
             let compile = cfg.gradle_compile_replacement.as_deref();
-            match fix::fix(p, &src, compile, &projects.gradle_context(), wanted) {
+            // most files have nothing to fix, and `fix` would lint them again to say so
+            let any = r
+                .violations
+                .iter()
+                .any(|v| v.fix.is_some() && wanted(v, &src));
+            let fixed = if any {
+                fix::fix(p, &src, compile, &projects.gradle_context(), wanted)
+            } else {
+                Fix::Nothing
+            };
+            match fixed {
                 Fix::Nothing => {}
                 Fix::Refused(why) => r.refused = Some(why),
                 Fix::Fixed(text, fixed) => {
