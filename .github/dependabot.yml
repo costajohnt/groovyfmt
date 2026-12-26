@@ -13,6 +13,12 @@ updates:
     ignore:
       # the oldest VS Code the extension supports, not the newest
       - dependency-name: "@types/vscode"
+      # the Node that the oldest supported VS Code runs on, so not a newer major
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint doesn't take TypeScript 7 yet
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: cargo
     directory: /
     schedule:
