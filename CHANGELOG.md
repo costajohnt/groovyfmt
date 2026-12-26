@@ -25,6 +25,10 @@
   - `--lint` skips a file nested over 5,000 levels deep; the deepest real one has 236.
 - `normalize_spacing` and `max_line_length` apply on the first run to a file where a trailing space changed how a call reads (`foo x ` with `? 1 : 2` on the next line). The first run left the file's spacing alone and a second changed it, so `--check` failed after formatting. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - A field named `sealed` followed by a member with a modifier (`boolean sealed` then `private A() { }`) now parses. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+- Three shapes now parse:
+  - A command call whose argument goes on on the next line, with a trailing space or a comment after the first part: `x.url isSnapshot // why` then `? 'a' : 'b'`. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+  - `if (a) x.y else` with the `else` body on the next line. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+  - Two comparisons that look like type arguments, before a call with a literal argument: `a<b>f(1, c)`. ([#304](https://github.com/costajohnt/groovyfmt/issues/304))
 - `normalize_spacing` keeps the space in `(width) - 1`. The grammar reads a cast of `-1`, so it became `(width) -1`. ([#321](https://github.com/costajohnt/groovyfmt/issues/321))
 
 ### Changed

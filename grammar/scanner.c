@@ -48,6 +48,9 @@ enum TokenType {
     DIMENSION_ANNOTATION_START,
     COMMAND_OPERAND,
     PAREN_COMMAND_START,
+    COMMAND_KEY_START,
+    CLOSURE_ARGUMENT_START,
+    COMMAND_OPERAND_START,
     ERROR_SENTINEL,
 };
 
@@ -70,7 +73,7 @@ static inline bool is_ident_part(int32_t c) {
 // command call on a dotted receiver (`a.b key`), when the statement ends
 // after it: a line break, `;`, `}`, a comment or the end of input.
 static bool finish_command_named_key(TSLexer *lexer, const bool *valid_symbols,
-                                     const char *word, unsigned len);
+                                     const char *word, unsigned len, bool before);
 static unsigned read_word(TSLexer *lexer, char *word, unsigned size);
 static bool else_follows(TSLexer *lexer);
 
@@ -85,7 +88,7 @@ static bool scan_command_named_key(TSLexer *lexer, const bool *valid_symbols) {
     // `instanceof`, which are not arguments.
     char word[12];
     unsigned len = read_word(lexer, word, sizeof(word));
-    return finish_command_named_key(lexer, valid_symbols, word, len);
+    return finish_command_named_key(lexer, valid_symbols, word, len, false);
 }
 
 // Reads an identifier into `word` (its first `size` chars) and returns its
@@ -113,11 +116,12 @@ static bool one_of(const char *word, unsigned len, const char *const *words, uns
 }
 
 // Whether a name may be a command call's one argument: not one of the
-// operators `as`, `in` and `instanceof`, nor `case` or `default`.
+// operators `as`, `in` and `instanceof`, nor `case`, `default` or `else`.
 static bool is_name_argument(const char *word, unsigned len) {
     return !((len == 2 && (memcmp(word, "as", 2) == 0 || memcmp(word, "in", 2) == 0))
         || (len == 10 && memcmp(word, "instanceof", 10) == 0)
         || (len == 4 && memcmp(word, "case", 4) == 0)
+        || (len == 4 && memcmp(word, "else", 4) == 0)
         || (len == 7 && memcmp(word, "default", 7) == 0));
 }
 
@@ -180,24 +184,26 @@ static bool finish_command_operand(TSLexer *lexer) {
     if (budget == 0 || !else_follows(lexer)) {
         return false;
     }
-    lexer->result_symbol = COMMAND_OPERAND;
     return true;
 }
 
-// The rest of `scan_command_named_key`, once the identifier is read.
+// The rest of `scan_command_named_key`, once the identifier is read. With `before`
+// the caller marked the end before the name and may have read the spaces after it,
+// and the token is the zero-width one that stands there.
 static bool finish_command_named_key(TSLexer *lexer, const bool *valid_symbols,
-                                     const char *word, unsigned len) {
+                                     const char *word, unsigned len, bool before) {
     // `case` and `default` may be keys too, since a switch label can't follow
     // an argument on its line: `input name: 'x', default: false`.
-    lexer->mark_end(lexer);
+    if (!before) {
+        lexer->mark_end(lexer);
+    }
     // A closure's whole body, `{ x -> println x }`: the name and then `}`.
-    if (valid_symbols[CLOSURE_COMMAND_ARGUMENT] && is_name_argument(word, len)
-        && !(len == 4 && memcmp(word, "else", 4) == 0)) {
+    if (valid_symbols[CLOSURE_COMMAND_ARGUMENT] && is_name_argument(word, len)) {
         while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
             lexer->advance(lexer, false);
         }
         if (lexer->lookahead == '}') {
-            lexer->result_symbol = CLOSURE_COMMAND_ARGUMENT;
+            lexer->result_symbol = before ? CLOSURE_ARGUMENT_START : CLOSURE_COMMAND_ARGUMENT;
             return true;
         }
     }
@@ -208,16 +214,19 @@ static bool finish_command_named_key(TSLexer *lexer, const bool *valid_symbols,
     // `if (c) o.f a - b` then `else`: the name a binary operator follows, as
     // the first operand of a braceless if body's one command argument. None of
     // the tokens below starts with an operator, so a miss returns false.
-    if (valid_symbols[COMMAND_OPERAND] && is_name_argument(word, len)
-        && !(len == 4 && memcmp(word, "else", 4) == 0) && is_operator_char(n)) {
-        return finish_command_operand(lexer);
+    if (valid_symbols[COMMAND_OPERAND] && is_name_argument(word, len) && is_operator_char(n)) {
+        if (!finish_command_operand(lexer)) {
+            return false;
+        }
+        lexer->result_symbol = before ? COMMAND_OPERAND_START : COMMAND_OPERAND;
+        return true;
     }
     if (n == ':' && valid_symbols[COMMAND_NAMED_KEY]) {
         lexer->advance(lexer, false);
         if (lexer->lookahead == ':') {
             return false;
         }
-        lexer->result_symbol = COMMAND_NAMED_KEY;
+        lexer->result_symbol = before ? COMMAND_KEY_START : COMMAND_NAMED_KEY;
         return true;
     }
     // `println as`, `println in`: a variable named `as` or `in` (Groovy 3 and
@@ -241,7 +250,8 @@ static bool finish_command_named_key(TSLexer *lexer, const bool *valid_symbols,
     if (!ends) {
         return false;
     }
-    lexer->result_symbol = keyword ? COMMAND_KEYWORD_ARGUMENT : COMMAND_NAME_ARGUMENT;
+    lexer->result_symbol = keyword ? COMMAND_KEYWORD_ARGUMENT
+        : before ? COMMAND_NAME_START : COMMAND_NAME_ARGUMENT;
     return true;
 }
 
@@ -287,7 +297,7 @@ static bool finish_closure_declaration(TSLexer *lexer, int32_t first, bool self)
     }
     char word[12];
     unsigned len = read_word(lexer, word, sizeof(word));
-    if (!is_name_argument(word, len) || (len == 4 && memcmp(word, "else", 4) == 0)) {
+    if (!is_name_argument(word, len)) {
         return false;
     }
     while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
@@ -999,6 +1009,19 @@ bool tree_sitter_groovy_external_scanner_scan(
                 advance(lexer);
                 ok = is_ident_start(lexer->lookahead);
             }
+        } else if (is_ident_start(c)) {
+            // `a<b>f(1, c)`: two comparisons, since no parameter list starts
+            // with a number or a string. Any other name is left to the grammar.
+            while (is_ident_part(lexer->lookahead)) {
+                advance(lexer);
+            }
+            if (lexer->lookahead == '(') {
+                advance(lexer);
+                c = lexer->lookahead;
+                if ((c >= '0' && c <= '9') || c == '\'' || c == '"') {
+                    goto not_type;
+                }
+            }
         }
         if (!ok) {
             return false;
@@ -1344,6 +1367,33 @@ bool tree_sitter_groovy_external_scanner_scan(
             // Otherwise it is the name argument that ends a statement (`a.b key`),
             // given here as the zero-width `_command_name_start` before the name,
             // since the lexer has looked past the end of `_command_name_argument`.
+            // Spaces and a line comment may come before the line break. A variable
+            // named `as` or `in` has no such zero-width token.
+            bool keyword = valid_symbols[COMMAND_KEYWORD_ARGUMENT] && len == 2
+                && (memcmp(word, "as", 2) == 0 || memcmp(word, "in", 2) == 0);
+            bool before = !keyword && (lexer->lookahead == ' ' || lexer->lookahead == '\t'
+                || lexer->lookahead == '/');
+            if (before) {
+                while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
+                    advance(lexer);
+                }
+                if (lexer->lookahead == '/') {
+                    advance(lexer);
+                    if (lexer->lookahead == '*') {
+                        // a block comment ends a statement here, as in
+                        // finish_command_named_key
+                        lexer->result_symbol = COMMAND_NAME_START;
+                        return valid_symbols[COMMAND_NAME_START] && is_name_argument(word, len);
+                    }
+                    if (lexer->lookahead != '/') {
+                        return false;
+                    }
+                    while (!lexer->eof(lexer) && lexer->lookahead != '\n'
+                           && lexer->lookahead != '\r') {
+                        advance(lexer);
+                    }
+                }
+            }
             if (lexer->lookahead == '\n' || lexer->lookahead == '\r') {
                 while (is_whitespace(lexer->lookahead)) {
                     advance(lexer);
@@ -1394,7 +1444,7 @@ bool tree_sitter_groovy_external_scanner_scan(
             }
             if (valid_symbols[COMMAND_NAMED_KEY] || valid_symbols[COMMAND_NAME_ARGUMENT]
                 || valid_symbols[CLOSURE_COMMAND_ARGUMENT] || valid_symbols[COMMAND_OPERAND]) {
-                return finish_command_named_key(lexer, valid_symbols, word, len);
+                return finish_command_named_key(lexer, valid_symbols, word, len, before);
             }
             return false;
         }
