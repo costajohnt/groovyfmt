@@ -25,12 +25,12 @@ pub(super) const MAX_WRAPPER_BYTES: u64 = 64 * 1024;
 /// ponytail: a rewrite to the same length within one tick of the filesystem's clock (ns on
 /// APFS, a few ms on some Linux filesystems), or a permission change on a system without a
 /// status-change time, goes unseen until the next change or `clear`.
-type Stamp = (bool, u64, Option<SystemTime>, Option<(i64, i64)>);
+pub(crate) type Stamp = (bool, u64, Option<SystemTime>, Option<(i64, i64)>);
 
 /// A wrapper's Gradle version, (major, minor).
 type Version = Option<(u32, u32)>;
 
-fn stamp(p: &Path) -> Option<Stamp> {
+pub(crate) fn stamp(p: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(p).ok()?;
     #[cfg(unix)]
     let changed = {

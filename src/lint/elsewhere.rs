@@ -14,8 +14,8 @@
 //! walk hits a cap the rules stay quiet for the whole project rather than report what the
 //! unscanned files might use.
 
-use super::Violation;
 use super::unused::{lcfirst, property_names};
+use super::{Stamp, Violation, stamp};
 use crate::config::{self, Config, Resolver};
 use crate::walk::par_map;
 use std::collections::HashMap;
@@ -48,6 +48,9 @@ pub struct Projects {
     cache: Mutex<HashMap<PathBuf, Arc<OnceLock<Index>>>>,
     /// Each project's classes, by simple name, with each declaration's superclass
     classes: Mutex<HashMap<PathBuf, Arc<OnceLock<Classes>>>>,
+    /// Each file's own classes, with its `Stamp` when read. Kept by `clear`, so after a save
+    /// only the files that changed are parsed again.
+    parsed: Mutex<HashMap<PathBuf, (Stamp, Arc<Classes>)>>,
     /// Each directory's Gradle wrapper version and `.gradle` scripts
     gradle: super::gradle::Cache,
 }
@@ -102,6 +105,7 @@ impl Projects {
             fixed,
             cache: Mutex::default(),
             classes: Mutex::default(),
+            parsed: Mutex::default(),
             gradle: Default::default(),
         }
     }
@@ -132,7 +136,7 @@ impl Projects {
                     config::normalize(&std::env::current_dir().unwrap_or_default().join(path));
                 let root = root_of(&file)?;
                 let cell = cell(&self.classes, &root);
-                cell.get_or_init(|| classes_of(&root, self.fixed.clone()));
+                cell.get_or_init(|| self.classes_of(&root));
                 Some(cell)
             });
             super::spock::spec(classes.as_ref()?.get()?, name, &|_| None)
@@ -147,6 +151,57 @@ impl Projects {
         let mut cx = Context::new(|_| None);
         cx.gradle = Some(&self.gradle);
         cx
+    }
+
+    /// Every class of the project at `root` (as `Index::build` walks it), with its superclass.
+    /// A file that doesn't parse adds nothing; past the walk's caps there are none.
+    fn classes_of(&self, root: &Path) -> Classes {
+        let mut res = Resolver::new(self.fixed.clone(), None);
+        let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
+        walk(root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
+        let mut classes = Classes::new();
+        if capped {
+            return classes;
+        }
+        let parsed = || self.parsed.lock().unwrap_or_else(|e| e.into_inner());
+        let known = parsed().clone();
+        // the lint workers all wait for this, so it has every core
+        let found = par_map(&files, |f| {
+            // before the read, so a change after it is seen the next time
+            let now = stamp(f);
+            if let Some((then, classes)) = known.get(f)
+                && now.as_ref() == Some(then)
+            {
+                return Ok((now, classes.clone()));
+            }
+            let mut classes = Classes::new();
+            if let Ok(src) = std::fs::read_to_string(f)
+                && src.contains("class")
+            {
+                let tree = crate::parse(&src);
+                if !tree.root_node().has_error() {
+                    super::spock::classes(tree.root_node(), &src, &mut classes);
+                }
+            }
+            Ok((now, Arc::new(classes)))
+        });
+        // a file that made the scan panic: no classes, rather than an answer from some of them
+        let Ok(found) = found.into_iter().collect::<Result<Vec<_>, _>>() else {
+            return classes;
+        };
+        let mut parsed = parsed();
+        // a file that is gone, or that a config now excludes
+        parsed.retain(|f, _| !f.starts_with(root));
+        for (f, (stamp, its)) in files.into_iter().zip(found) {
+            for (name, sups) in its.iter() {
+                let all: &mut Vec<_> = classes.entry(name.clone()).or_default();
+                all.extend(sups.iter().cloned());
+            }
+            if let Some(stamp) = stamp {
+                parsed.insert(f, (stamp, its));
+            }
+        }
+        classes
     }
 
     /// Drop the UnusedPrivateMethod and UnusedPrivateField reports in `vs` (of `src`, the
@@ -208,39 +263,6 @@ impl Projects {
                 })
         });
     }
-}
-
-/// Every class of the project at `root` (as `Index::build` walks it), with its superclass.
-/// A file that doesn't parse adds nothing; past the walk's caps there are none.
-fn classes_of(root: &Path, fixed: Option<Config>) -> Classes {
-    let mut res = Resolver::new(fixed, None);
-    let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
-    walk(root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
-    let mut classes = Classes::new();
-    if capped {
-        return classes;
-    }
-    // the lint workers all wait for this, so it has every core
-    let found = par_map(&files, |f| {
-        let mut classes = Classes::new();
-        if let Ok(src) = std::fs::read_to_string(f)
-            && src.contains("class")
-        {
-            let tree = crate::parse(&src);
-            if !tree.root_node().has_error() {
-                super::spock::classes(tree.root_node(), &src, &mut classes);
-            }
-        }
-        Ok(classes)
-    });
-    // a file that made the scan panic: no classes, rather than an answer from some of them
-    let Ok(found) = found.into_iter().collect::<Result<Vec<_>, _>>() else {
-        return classes;
-    };
-    for (name, sups) in found.into_iter().flatten() {
-        classes.entry(name).or_default().extend(sups);
-    }
-    classes
 }
 
 /// The nearest directory above `file` holding `.git` or a config file.
@@ -498,6 +520,33 @@ mod tests {
         assert_eq!(walked((2, 18)), (3, true));
         assert_eq!(walked((3, 17)), (3, true));
         assert_eq!(walked((1, 18)), (2, true));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn after_a_clear_only_changed_files_are_parsed_again() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-parsed-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |name: &str, src: &str| std::fs::write(root.join(name), src).unwrap();
+        write("A.groovy", "class A extends B { }\n");
+        write("B.groovy", "class B extends Specification { }\n");
+        write("C.groovy", "class C { }\n");
+        let projects = Projects::new(None);
+        let spec =
+            |name: &str| super::super::spock::spec(&projects.classes_of(&root), name, &|_| None);
+        let kept = |name: &str| projects.parsed.lock().unwrap()[&root.join(name)].1.clone();
+        assert_eq!(spec("A"), Some(true));
+        let (a, b) = (kept("A.groovy"), kept("B.groovy"));
+        projects.clear();
+        write(
+            "B.groovy",
+            "class B extends Object2 { }\nclass Object2 { }\n",
+        );
+        std::fs::remove_file(root.join("C.groovy")).unwrap();
+        assert_eq!(spec("A"), Some(false), "the change is seen");
+        assert!(Arc::ptr_eq(&a, &kept("A.groovy")), "A was not parsed again");
+        assert!(!Arc::ptr_eq(&b, &kept("B.groovy")));
+        assert_eq!(projects.parsed.lock().unwrap().len(), 2, "C is forgotten");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

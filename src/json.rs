@@ -277,9 +277,34 @@ impl Parser<'_> {
     }
 }
 
+/// `v` as JSON text.
+pub fn write(v: &Value) -> String {
+    let list = |parts: Vec<String>| parts.join(",");
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Num(n) => n.clone(),
+        Value::Str(s) => crate::report::string(s),
+        Value::Arr(a) => format!("[{}]", list(a.iter().map(write).collect())),
+        Value::Obj(m) => {
+            let member =
+                |(k, v): &(String, Value)| format!("{}:{}", crate::report::string(k), write(v));
+            format!("{{{}}}", list(m.iter().map(member).collect()))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn written_values_read_back() {
+        let text = r#"{"a":[1,-2.5e3,"x\n\"y"],"b":{"c":null,"d":true},"e":[]}"#;
+        let v = parse(text).unwrap();
+        assert_eq!(write(&v), text);
+        assert_eq!(parse(&write(&v)).unwrap(), v);
+    }
 
     #[test]
     fn values() {

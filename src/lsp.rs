@@ -17,6 +17,7 @@ use crate::format::{Outcome, format};
 use crate::json::{self, Value};
 use crate::report::string as js;
 use crate::{MAX_FILE_BYTES, lint, syntax};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
@@ -37,6 +38,7 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 const SERVER_NOT_INITIALIZED: i32 = -32002;
+const CONTENT_MODIFIED: i32 = -32801;
 
 const FIX_ALL: &str = "source.fixAll.groovyfmt";
 
@@ -307,22 +309,16 @@ fn edits(lines: &Lines, new: &str) -> String {
     )
 }
 
+/// A WorkspaceEdit turning the document at `uri` (a JSON string) into `new`.
+fn workspace_edit(uri: &str, lines: &Lines, new: &str) -> String {
+    format!("{{\"changes\":{{{uri}:{}}}}}", edits(lines, new))
+}
+
 struct Doc {
     path: PathBuf,
     text: String,
     /// As the client sent it, a JSON integer.
     version: Option<String>,
-}
-
-/// The config's baseline, read afresh like the config, and the document's path in it.
-fn baseline_of(doc: &Doc, cfg: &Config) -> Result<Option<(Baseline, String)>, String> {
-    let Some(f) = crate::baseline::file_for(cfg, None)? else {
-        return Ok(None);
-    };
-    let Some(rel) = crate::baseline::name_in(&doc.path, &f) else {
-        return Ok(None);
-    };
-    Ok(Some((Baseline::load(&f)?, rel)))
 }
 
 /// What applies to a document.
@@ -345,6 +341,10 @@ struct Server {
     /// The projects' other files, as on the command line; read again after a save or a
     /// change the client watched
     projects: lint::Projects,
+    /// Each baseline file, with its `Stamp` when read: parsed again only when it changed
+    baselines: RefCell<HashMap<PathBuf, (lint::Stamp, Arc<Baseline>)>>,
+    /// The client asks for a code action's edit when the user picks it (`codeAction/resolve`)
+    resolves: bool,
 }
 
 type Reply = Result<String, (i32, String)>;
@@ -370,6 +370,33 @@ impl Server {
         }
     }
 
+    /// The config's baseline as it is on disk now, and the document's path in it.
+    fn baseline_of(
+        &self,
+        doc: &Doc,
+        cfg: &Config,
+    ) -> Result<Option<(Arc<Baseline>, String)>, String> {
+        let Some(f) = crate::baseline::file_for(cfg, None)? else {
+            return Ok(None);
+        };
+        let Some(rel) = crate::baseline::name_in(&doc.path, &f) else {
+            return Ok(None);
+        };
+        // before the read, so a change after it is seen the next time
+        let now = lint::stamp(&f);
+        let mut known = self.baselines.borrow_mut();
+        if let Some((then, b)) = known.get(&f)
+            && now.as_ref() == Some(then)
+        {
+            return Ok(Some((b.clone(), rel)));
+        }
+        let b = Arc::new(Baseline::load(&f)?);
+        if let Some(now) = now {
+            known.insert(f, (now, b.clone()));
+        }
+        Ok(Some((b, rel)))
+    }
+
     fn publish(&self, uri: &str) {
         let Some(doc) = self.docs.get(uri) else {
             return;
@@ -388,7 +415,7 @@ impl Server {
             Setup::Broken(e) => vec![diag(0, 0, 1, "config", &e)],
             Setup::Cfg(cfg) => match (
                 lint::run(&doc.path, &doc.path, &doc.text, &cfg, &self.projects),
-                baseline_of(doc, &cfg),
+                self.baseline_of(doc, &cfg),
             ) {
                 (_, Err(e)) => vec![diag(0, 0, 1, "baseline", &e)],
                 (Ok(vs), Ok(base)) => {
@@ -492,25 +519,36 @@ impl Server {
         };
         let (Ok(vs), Ok(base)) = (
             lint::run(&doc.path, &doc.path, &doc.text, &cfg, &self.projects),
-            baseline_of(doc, &cfg),
+            self.baseline_of(doc, &cfg),
         ) else {
             return Ok("[]".into());
         };
-        let compile = cfg.gradle_compile_replacement.as_deref();
         // nothing the baseline holds is fixed, as on the command line
-        let held = |v: &lint::Violation, text: &str| {
+        let held = |v: &lint::Violation| {
             base.as_ref()
-                .is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
+                .is_some_and(|(b, rel)| b.covers_line(rel, v.rule, &doc.text, v.line))
         };
+        let fixable: Vec<_> = vs.iter().filter(|v| v.fix.is_some() && !held(v)).collect();
         let lines = Lines::new(&doc.text, self.utf8);
         let uri = js(params.get("textDocument").get("uri").str().unwrap_or(""));
-        let action = |title: &str, kind: &str, new: &str, extra: &str| {
-            format!(
-                "{{\"title\":{},\"kind\":{}{extra},\"edit\":{{\"changes\":{{{uri}:{}}}}}}}",
+        let version = doc.version.as_deref().unwrap_or("null");
+        // the edit, or for a client that asks for it later, what `resolve` finds it by; a fix
+        // that turns out to be refused is then offered without one
+        let action = |title: &str,
+                      kind: &str,
+                      extra: &str,
+                      which: &str,
+                      fix: &dyn Fn() -> Option<String>| {
+            let edit = if self.resolves {
+                format!("\"data\":{{\"uri\":{uri},\"version\":{version}{which}}}")
+            } else {
+                format!("\"edit\":{}", workspace_edit(&uri, &lines, &fix()?))
+            };
+            Some(format!(
+                "{{\"title\":{},\"kind\":{}{extra},{edit}}}",
                 js(title),
-                js(kind),
-                edits(&lines, new)
-            )
+                js(kind)
+            ))
         };
         let mut out = Vec::new();
         if want("quickfix") {
@@ -521,9 +559,8 @@ impl Server {
             ) else {
                 return Err((INVALID_PARAMS, "bad range".into()));
             };
-            for v in vs
+            for v in fixable
                 .iter()
-                .filter(|v| v.fix.is_some() && !held(v, &doc.text))
                 .filter(|v| {
                     let (s, e) = (
                         lines.offset(v.line, v.col),
@@ -533,50 +570,140 @@ impl Server {
                 })
                 .take(MAX_QUICK_FIXES)
             {
-                // ponytail: "this violation" is matched by rule, place and message, so if
-                // fixing it exposes an identical one where it was (a third copy of an
-                // import), that one goes too; fix's checks still apply to the result
-                let this = |w: &lint::Violation, _: &str| {
-                    (w.rule, w.line, w.col, &w.message) == (v.rule, v.line, v.col, &v.message)
-                };
-                if let Fix::Fixed(new, _) = fix::fix(
-                    &doc.path,
-                    &doc.text,
-                    compile,
-                    &self.projects.gradle_context(),
-                    this,
-                ) {
-                    let (s, e) = (
-                        lines.offset(v.line, v.col),
-                        lines.offset(v.end_line, v.end_col),
-                    );
-                    let diag = format!(
-                        ",\"diagnostics\":[{{\"range\":{},\"severity\":2,\"code\":{},\"source\":\"groovyfmt\",\"message\":{}}}],\"isPreferred\":true",
-                        lines.range(s, e),
-                        js(v.rule),
-                        js(&v.message)
-                    );
-                    out.push(action(
-                        &format!("Fix {}: {}", v.rule, v.message),
-                        "quickfix",
-                        &new,
-                        &diag,
-                    ));
-                }
+                let (s, e) = (
+                    lines.offset(v.line, v.col),
+                    lines.offset(v.end_line, v.end_col),
+                );
+                let diag = format!(
+                    ",\"diagnostics\":[{{\"range\":{},\"severity\":2,\"code\":{},\"source\":\"groovyfmt\",\"message\":{}}}],\"isPreferred\":true",
+                    lines.range(s, e),
+                    js(v.rule),
+                    js(&v.message)
+                );
+                let which = format!(
+                    ",\"rule\":{},\"line\":{},\"col\":{},\"message\":{}",
+                    js(v.rule),
+                    v.line,
+                    v.col,
+                    js(&v.message)
+                );
+                out.extend(action(
+                    &format!("Fix {}: {}", v.rule, v.message),
+                    "quickfix",
+                    &diag,
+                    &which,
+                    &|| self.fix_one(doc, &cfg, (v.rule, v.line, v.col, &v.message)),
+                ));
             }
         }
-        if want(FIX_ALL)
-            && let Fix::Fixed(new, _) = fix::fix(
-                &doc.path,
-                &doc.text,
-                compile,
-                &self.projects.gradle_context(),
-                |v, text| cfg.rule_enabled(v.rule) && !held(v, text),
-            )
-        {
-            out.push(action("Fix all auto-fixable problems", FIX_ALL, &new, ""));
+        if want(FIX_ALL) && !fixable.is_empty() {
+            out.extend(action(
+                "Fix all auto-fixable problems",
+                FIX_ALL,
+                "",
+                "",
+                &|| self.fix_all(doc, &cfg, base.as_ref()),
+            ));
         }
         Ok(format!("[{}]", out.join(",")))
+    }
+
+    /// The document with the violation at (rule, line, column) with this message fixed.
+    fn fix_one(
+        &self,
+        doc: &Doc,
+        cfg: &Config,
+        which: (&str, usize, usize, &str),
+    ) -> Option<String> {
+        // ponytail: "this violation" is matched by rule, place and message, so if fixing it
+        // exposes an identical one where it was (a third copy of an import), that one goes
+        // too; fix's checks still apply to the result
+        self.fix(doc, cfg, |v, _| {
+            (v.rule, v.line, v.col, v.message.as_str()) == which
+        })
+    }
+
+    /// The document with everything fixed that the config enables and the baseline doesn't hold.
+    fn fix_all(
+        &self,
+        doc: &Doc,
+        cfg: &Config,
+        base: Option<&(Arc<Baseline>, String)>,
+    ) -> Option<String> {
+        self.fix(doc, cfg, |v, text| {
+            cfg.rule_enabled(v.rule)
+                && !base.is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
+        })
+    }
+
+    fn fix(
+        &self,
+        doc: &Doc,
+        cfg: &Config,
+        wanted: impl Fn(&lint::Violation, &str) -> bool,
+    ) -> Option<String> {
+        let compile = cfg.gradle_compile_replacement.as_deref();
+        match fix::fix(
+            &doc.path,
+            &doc.text,
+            compile,
+            &self.projects.gradle_context(),
+            wanted,
+        ) {
+            Fix::Fixed(new, _) => Some(new),
+            _ => None,
+        }
+    }
+
+    /// `codeAction/resolve`: the action again, with its edit (none if the fix is refused).
+    fn resolve(&self, action: &Value) -> Reply {
+        let data = action.get("data");
+        let Value::Obj(members) = action else {
+            return Err((INVALID_PARAMS, "not a code action".into()));
+        };
+        let Some(uri) = data.get("uri").str() else {
+            return Err((INVALID_PARAMS, "not an action of this server".into()));
+        };
+        let changed = || (CONTENT_MODIFIED, "the document has changed".to_string());
+        let doc = self.docs.get(uri).ok_or_else(changed)?;
+        let version = match data.get("version") {
+            Value::Num(n) => Some(n.as_str()),
+            _ => None,
+        };
+        if version != doc.version.as_deref() {
+            return Err(changed());
+        }
+        let Setup::Cfg(cfg) = self.setup(doc) else {
+            return Err(changed());
+        };
+        let num = |k: &str| data.get(k).u32().map(|n| n as usize);
+        let new = match (
+            data.get("rule").str(),
+            num("line"),
+            num("col"),
+            data.get("message").str(),
+        ) {
+            (Some(rule), Some(line), Some(col), Some(message)) => {
+                self.fix_one(doc, &cfg, (rule, line, col, message))
+            }
+            _ => match self.baseline_of(doc, &cfg) {
+                Ok(base) => self.fix_all(doc, &cfg, base.as_ref()),
+                Err(e) => return Err((INTERNAL_ERROR, e)),
+            },
+        };
+        let mut parts: Vec<String> = members
+            .iter()
+            .filter(|(k, _)| k != "edit")
+            .map(|(k, v)| format!("{}:{}", js(k), json::write(v)))
+            .collect();
+        if let Some(new) = new {
+            let lines = Lines::new(&doc.text, self.utf8);
+            parts.push(format!(
+                "\"edit\":{}",
+                workspace_edit(&js(uri), &lines, &new)
+            ));
+        }
+        Ok(format!("{{{}}}", parts.join(",")))
     }
 
     /// `quiet`: a newer change of the document is waiting, whose diagnostics replace this
@@ -610,9 +737,23 @@ impl Server {
             .arr()
             .iter()
             .any(|e| e.str() == Some("utf-8"));
+        self.resolves = params
+            .get("capabilities")
+            .get("textDocument")
+            .get("codeAction")
+            .get("resolveSupport")
+            .get("properties")
+            .arr()
+            .iter()
+            .any(|p| p.str() == Some("edit"));
         self.initialized = true;
+        let resolve = if self.resolves {
+            ",\"resolveProvider\":true"
+        } else {
+            ""
+        };
         Ok(format!(
-            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
+            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
             if self.utf8 { "utf-8" } else { "utf-16" },
             env!("CARGO_PKG_VERSION")
         ))
@@ -640,6 +781,10 @@ impl Server {
             "textDocument/formatting" => self.formatting(params, false),
             "textDocument/rangeFormatting" => self.formatting(params, true),
             "textDocument/codeAction" => self.code_actions(params),
+            "codeAction/resolve" => self.resolve(params),
+            // for the test of what a panic does, in builds with debug assertions only
+            #[cfg(debug_assertions)]
+            "groovyfmt/panic" => panic!("asked to"),
             _ => Err((METHOD_NOT_FOUND, format!("unknown method {method}"))),
         }
     }
@@ -790,6 +935,8 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
         shutdown: false,
         utf8: false,
         docs: HashMap::new(),
+        baselines: RefCell::default(),
+        resolves: false,
     };
     let input = read_ahead();
     let mut waiting: VecDeque<Incoming> = VecDeque::new();
