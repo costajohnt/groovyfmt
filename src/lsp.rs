@@ -11,6 +11,7 @@
 
 use crate::baseline::Baseline;
 use crate::config::{Config, Resolver};
+use crate::equiv::non_whitespace;
 use crate::fix::{self, Fix};
 use crate::format::{Outcome, format};
 use crate::json::{self, Value};
@@ -305,10 +306,6 @@ fn edits(lines: &Lines, new: &str) -> String {
     )
 }
 
-fn non_ws(s: &str) -> impl Iterator<Item = char> + '_ {
-    s.chars().filter(|c| !c.is_whitespace())
-}
-
 struct Doc {
     path: PathBuf,
     text: String,
@@ -468,7 +465,9 @@ impl Server {
         Ok(match out {
             // format checked the tokens; this re-checks the one promise an edit must keep:
             // only whitespace changes (normalize_spacing may add some between tokens)
-            Outcome::Formatted(new) if non_ws(&doc.text).eq(non_ws(&new)) => edits(&lines, &new),
+            Outcome::Formatted(new) if non_whitespace(&doc.text).eq(non_whitespace(&new)) => {
+                edits(&lines, &new)
+            }
             _ => "[]".into(),
         })
     }

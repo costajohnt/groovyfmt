@@ -6,7 +6,7 @@
 //! directory listing and a `stat` per file), so a change made by any tool is seen.
 //! Without `Projects` (`lint_file`), they are read once per linted file.
 
-use super::super::jenkins::{Call, call};
+use super::super::ast::{Call, call};
 use super::{apply_argument, convention, declares, may_apply_java};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};

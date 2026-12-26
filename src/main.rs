@@ -623,9 +623,8 @@ fn stdin(res: &mut Resolver, a: &Args) -> i32 {
 fn fmt(files: &[PathBuf], links: &HashMap<PathBuf, PathBuf>, cfgs: &Configs, a: &Args) -> i32 {
     let t = Instant::now();
     let check = a.mode == Mode::Check;
-    let mut out = Out::new(a.format);
-    let listed = (a.verbose || a.strict) && out.text();
-    let want_diag = listed || !out.text();
+    let mut out = Out::new(a.format, a.verbose || a.strict);
+    let want_diag = out.listed || !out.text();
     // Each worker writes (or, for --check, drops) the new text itself, so no more than one
     // output per thread is alive at once; only the small per-file results are kept, and
     // they're reported below in input order.
@@ -647,35 +646,22 @@ fn fmt(files: &[PathBuf], links: &HashMap<PathBuf, PathBuf>, cfgs: &Configs, a: 
         };
         Ok((r, fallback))
     });
-    let (mut changed, mut skipped, mut failed) = (0usize, 0usize, false);
+    let mut changed = 0usize;
     for (path, r) in files.iter().zip(results) {
         // `max_line_length` was set but the file was formatted without wrapping: worth knowing
         let r = r.map(|(r, fallback)| {
-            if let Some(why) = fallback.filter(|_| listed) {
+            if let Some(why) = fallback.filter(|_| out.listed) {
                 eprintln!("not wrapped {}: {why}", shown(path));
             }
             r
         });
         match r {
-            Err(e) => {
-                eprintln!("groovyfmt: {e}");
-                failed = true;
-                out.error(path, &e);
-            }
+            Err(e) => out.error(path, &e),
             Ok(Ok(None)) => out.file(path, "unchanged", None, Vec::new()),
-            Ok(Err((why, diag))) => {
-                skipped += 1;
-                if listed {
-                    eprintln!("skipped {}: {why}", shown(path));
-                    report_syntax(&shown(path), &diag, false, to_stderr);
-                }
-                out.file(path, "skipped", Some(why), parse_diagnostics(diag));
-            }
+            Ok(Err((why, diag))) => out.skip(path, why, diag),
             Ok(Ok(Some((written, patch)))) => {
                 // a file whose write failed is an error, not reformatted
                 if let Err(e) = written {
-                    eprintln!("groovyfmt: {}: {e}", shown(path));
-                    failed = true;
                     out.error(path, &e.to_string());
                     continue;
                 }
@@ -703,19 +689,13 @@ fn fmt(files: &[PathBuf], links: &HashMap<PathBuf, PathBuf>, cfgs: &Configs, a: 
     } else {
         "reformatted"
     };
-    let mut summary = format!("{verb} {changed} of {} files", files.len());
-    if skipped > 0 {
-        summary += &format!(", {skipped} skipped (-v shows why)");
-    }
-    if a.verbose {
-        summary += &format!(" in {:.2}s", t.elapsed().as_secs_f64());
-    }
-    out.summary(&summary);
-    if failed {
-        2
-    } else {
-        i32::from((check && changed > 0) || (a.strict && skipped > 0))
-    }
+    let summary = format!("{verb} {changed} of {} files", files.len());
+    out.finish(
+        summary,
+        a.verbose.then_some(t),
+        check && changed > 0,
+        a.strict,
+    )
 }
 
 /// One file's lint result: the violations (after any fix), and with `--fix` what was fixed,
@@ -752,7 +732,7 @@ fn lint_files(
     let t = Instant::now();
     // each project's other files, which may use a private member reported as unused
     let projects = lint::Projects::new(fixed);
-    let mut out = Out::new(a.format);
+    let mut out = Out::new(a.format, a.verbose || a.strict);
     // each file's baseline and its path in it; each baseline file is read once, and one that
     // can't be read or isn't a valid baseline is an error
     let mut loaded: HashMap<PathBuf, Arc<Baseline>> = HashMap::new();
@@ -786,8 +766,7 @@ fn lint_files(
             })
             .collect(),
     };
-    let listed = (a.verbose || a.strict) && out.text();
-    let want_diag = listed || !out.text();
+    let want_diag = out.listed || !out.text();
     let results = par_map(files, |p| {
         // with --fix, as when formatting: a named link's target is read and rewritten
         let real = links.get(p).map_or(p, PathBuf::as_path);
@@ -859,7 +838,7 @@ fn lint_files(
         }
         Ok(Ok(r))
     });
-    let (mut skipped, mut total, mut failed) = (0usize, 0usize, false);
+    let mut total = 0usize;
     let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
     let (mut fixed_files, mut fixed_by_rule) = (0usize, BTreeMap::<&str, usize>::new());
     let (mut held, mut stale) = (0usize, 0usize);
@@ -867,23 +846,10 @@ fn lint_files(
     let (mut entries, mut recorded) = (Vec::new(), std::collections::BTreeSet::new());
     for (path, r) in files.iter().zip(results) {
         match r {
-            Err(e) => {
-                eprintln!("groovyfmt: {e}");
-                failed = true;
-                out.error(path, &e);
-            }
-            Ok(Err((why, diag))) => {
-                skipped += 1;
-                if listed {
-                    eprintln!("skipped {}: {why}", shown(path));
-                    report_syntax(&shown(path), &diag, false, to_stderr);
-                }
-                out.file(path, "skipped", Some(why), parse_diagnostics(diag));
-            }
+            Err(e) => out.error(path, &e),
+            Ok(Err((why, diag))) => out.skip(path, why, diag),
             Ok(Ok(r)) => {
                 if let Err(e) = &r.written {
-                    eprintln!("groovyfmt: {}: {e}", shown(path));
-                    failed = true;
                     out.error(path, &e.to_string());
                     continue;
                 }
@@ -979,10 +945,10 @@ fn lint_files(
             recorded.len(),
             shown(target)
         );
-        return if failed {
+        return if out.failed {
             2
         } else {
-            i32::from(a.strict && skipped > 0)
+            i32::from(a.strict && out.skipped > 0)
         };
     }
     let mut summary = format!("{total} violations in {} files", files.len());
@@ -999,13 +965,6 @@ fn lint_files(
     if !bases.is_empty() {
         out.extra = vec![("baselined", held), ("stale_baseline_entries", stale)];
     }
-    if skipped > 0 {
-        summary += &format!(", {skipped} skipped (-v shows why)");
-    }
-    if a.verbose || stats_only {
-        summary += &format!(" in {:.2}s", t.elapsed().as_secs_f64());
-    }
-    out.summary(&summary);
     // with --diff nothing was written, so the fixable violations are still there
     let left = total
         + if a.diff {
@@ -1013,34 +972,26 @@ fn lint_files(
         } else {
             0
         };
-    if failed {
-        2
-    } else {
-        // with --strict, a stale baseline fails too, so it can only shrink
-        i32::from(left > 0 || (a.strict && (skipped > 0 || stale > 0)))
-    }
+    // with --strict, a stale baseline fails too, so it can only shrink
+    let found = left > 0 || (a.strict && stale > 0);
+    out.finish(
+        summary,
+        (a.verbose || stats_only).then_some(t),
+        found,
+        a.strict,
+    )
 }
 
 /// `--syntax`: parse only, and report every file that doesn't parse cleanly.
 fn syntax(files: &[PathBuf], a: &Args) -> i32 {
     let t = Instant::now();
     let results = par_map(files, |p| read(p).map(|src| src.map(|s| syntax::check(&s))));
-    let mut out = Out::new(a.format);
-    let (mut bad, mut skipped, mut failed) = (0usize, 0usize, false);
+    let mut out = Out::new(a.format, a.verbose || a.strict);
+    let mut bad = 0usize;
     for (path, r) in files.iter().zip(results) {
         match r {
-            Err(e) => {
-                eprintln!("groovyfmt: {e}");
-                failed = true;
-                out.error(path, &e);
-            }
-            Ok(Err(why)) => {
-                skipped += 1;
-                if (a.verbose || a.strict) && out.text() {
-                    eprintln!("skipped {}: {why}", shown(path));
-                }
-                out.file(path, "skipped", Some(why), Vec::new());
-            }
+            Err(e) => out.error(path, &e),
+            Ok(Err(why)) => out.skip(path, why, Diag::default()),
             Ok(Ok((_, 0))) => out.file(path, "unchanged", None, Vec::new()),
             Ok(Ok(diag)) => {
                 bad += 1;
@@ -1051,19 +1002,8 @@ fn syntax(files: &[PathBuf], a: &Args) -> i32 {
             }
         }
     }
-    let mut summary = format!("could not parse {bad} of {} files", files.len());
-    if skipped > 0 {
-        summary += &format!(", {skipped} skipped (-v shows why)");
-    }
-    if a.verbose {
-        summary += &format!(" in {:.2}s", t.elapsed().as_secs_f64());
-    }
-    out.summary(&summary);
-    if failed {
-        2
-    } else {
-        i32::from(bad > 0 || (a.strict && skipped > 0))
-    }
+    let summary = format!("could not parse {bad} of {} files", files.len());
+    out.finish(summary, a.verbose.then_some(t), bad > 0, a.strict)
 }
 
 /// Development: corpus report with an idempotence probe.

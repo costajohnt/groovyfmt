@@ -62,6 +62,21 @@ pub(crate) fn is_atom(n: Node) -> bool {
         || k == "quoted_identifier"
 }
 
+/// Whether the `+` or `-` at `sign` follows a name in parentheses, `(width) - 1`: the grammar
+/// reads a cast of `-1` to a type `width`, but it is as likely a subtraction, so its spaces
+/// are the author's (#321). After a primitive type, `(int) -x`, it is a cast.
+fn after_name_cast(sign: Node, src: &str) -> bool {
+    const PRIMITIVES: [&str; 7] = ["byte", "char", "double", "float", "int", "long", "short"];
+    sign.parent()
+        .and_then(|unary| unary.parent())
+        .filter(|cast| cast.kind() == "parenthesized_type_cast")
+        .and_then(|cast| cast.child_by_field_name("type"))
+        .is_some_and(|t| {
+            matches!(t.kind(), "type_identifier" | "qualified_type")
+                && !PRIMITIVES.contains(&crate::text(t, src))
+        })
+}
+
 /// A statement at or after the `where:` label of its block, where Spock's data tables
 /// (`a | b || c`) and data pipes live.
 fn is_table(n: Node, src: &str, after_where: &mut bool) -> bool {
@@ -318,6 +333,9 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
         return (Zero, "member");
     }
     // prefix and postfix operators: `-x`, `!x`, `*args`, `i++`
+    if matches!(ak, "+" | "-") && pa == "unary_expression" && after_name_cast(a.node, src) {
+        return (Keep, "");
+    }
     if UNARY.contains(&pa) && !a.node.is_named() && a.node.prev_sibling().is_none() {
         return if b.node.is_named() || bk == "(" {
             (Zero, "unary")
@@ -1150,7 +1168,11 @@ mod tests {
             ("i ++", "i++"),
             ("m = f( * args)", "m = f(*args)"),
             ("u = String :: valueOf", "u = String::valueOf"),
+            ("c = (int) - y", "c = (int) -y"),
             // left as written
+            ("s = (width) - 1", "s = (width) - 1"),
+            ("s = (width) -1", "s = (width) -1"),
+            ("s = (a.b) + c", "s = (a.b) + c"),
             ("n = list*.name", "n = list*.name"),
             ("o = p?.q", "o = p?.q"),
             ("p = foo.&bar", "p = foo.&bar"),

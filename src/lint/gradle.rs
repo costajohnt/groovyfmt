@@ -14,7 +14,7 @@
 //! https://docs.gradle.org/current/userguide/upgrading_major_version_9.html (plugin
 //! conventions removed in 9.0, "Removal of conventions").
 
-use super::jenkins::{Call, call, statements};
+use super::ast::{Call, call, statements};
 use super::{Edit, Rule, Violation, at, constant_value, has_interpolation, own_lines};
 use crate::text;
 use std::collections::HashSet;
@@ -1758,7 +1758,7 @@ fn left_shift(src: &str, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// A `+` or `latest.*` version in `group:name:version` or `version: '...'`.
-fn dynamic_version(src: &str, c: &super::jenkins::Call, v: &mut Vec<Violation>) {
+fn dynamic_version(src: &str, c: &Call, v: &mut Vec<Violation>) {
     for a in &c.args {
         let (lit, version) = match a.kind() {
             "string_literal" => (*a, 2),
@@ -3356,7 +3356,7 @@ println new a.util.XmlSlurper()
 
     #[test]
     fn fixed_dependency_notation_parses_as_the_same_call() {
-        use crate::lint::jenkins::call;
+        use crate::lint::ast::call;
         let src = "apply plugin: 'java'\ndependencies {\n    implementation('a:b:1', libs.foo)\n    api(project(':x'))\n    runtimeOnly(name: 'b', group: 'a') { transitive = false }\n}\n";
         let out = fixed_with("build.gradle", None, true, src);
         assert_eq!(

@@ -2,7 +2,7 @@
 //! `format` leaves as they are by formatting the rest as `--lines` does.
 
 use super::{Outcome, Style, format_rows, lone_cr};
-use crate::equiv::whitespace_only;
+use crate::equiv::{non_whitespace, whitespace_only};
 
 /// `format`, changing only the lines in `ranges` (1-based, inclusive): the whole file is
 /// formatted, since indentation comes from the whole tree, then every line outside the
@@ -90,12 +90,6 @@ fn without(ranges: &[(usize, usize)], off: &[(usize, usize)]) -> Vec<(usize, usi
     out
 }
 
-/// Whether two lines hold the same text apart from spaces and tabs (and line ending).
-fn same_but_spaces(a: &str, b: &str) -> bool {
-    let text = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    text(a) == text(b)
-}
-
 /// `out` (the formatted `src`) for the lines in `ranges`, `src` for the others. Formatting
 /// keeps every non-blank line, in order, changing only its spaces and tabs (the leading and
 /// trailing ones, and with `normalize_spacing` those between tokens), except that wrapping
@@ -108,7 +102,7 @@ fn same_but_spaces(a: &str, b: &str) -> bool {
 /// changes nothing.
 fn keep_outside(src: &str, out: &str, ranges: &[(usize, usize)]) -> Option<String> {
     let formatted: Vec<&str> = out.split_inclusive('\n').collect();
-    let text = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let text = |s: &str| non_whitespace(s).collect::<String>();
     let mut j = 0;
     let mut s = String::with_capacity(src.len());
     for (i, line) in src.split_inclusive('\n').enumerate() {
@@ -116,7 +110,10 @@ fn keep_outside(src: &str, out: &str, ranges: &[(usize, usize)]) -> Option<Strin
         let n = i + 1;
         let inside = ranges.iter().any(|&(a, b)| a <= n && n <= b);
         let from = j;
-        if formatted.get(j).is_some_and(|f| same_but_spaces(f, line)) {
+        if formatted
+            .get(j)
+            .is_some_and(|f| non_whitespace(f).eq(non_whitespace(line)))
+        {
             j += 1;
         } else if line.trim().is_empty() {
             s.push_str(if inside { eol } else { line });
