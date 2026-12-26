@@ -29,6 +29,8 @@
   - A command call whose argument goes on on the next line, with a trailing space or a comment after the first part: `x.url isSnapshot // why` then `? 'a' : 'b'`. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
   - `if (a) x.y else` with the `else` body on the next line. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
   - Two comparisons that look like type arguments, before a call with a literal argument: `a<b>f(1, c)`. ([#304](https://github.com/costajohnt/groovyfmt/issues/304))
+- One statement is no longer read as two, in about 400 of 55,000 real files. Where both readings were possible the choice was arbitrary, and a comment on the line before could change it: `minifyEnabled false // no` then `proguardFiles getDefaultProguardFile('x'), 'y'`, or `void f() { }` or `List<String> f(x) { }` in a script. The body of such a method with its `{` on the next line was indented one step too far, its parameters weren't wrapped, and rules about methods skipped it.
+- A line that starts with `[` after `if (x) return` isn't read as the value returned. The block it opens was indented one step too far.
 - `normalize_spacing` keeps the space in `(width) - 1`. The grammar reads a cast of `-1`, so it became `(width) -1`. ([#321](https://github.com/costajohnt/groovyfmt/issues/321))
 
 ### Changed

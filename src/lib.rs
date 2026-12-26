@@ -806,6 +806,55 @@ mod tests {
         }
     }
 
+    /// Where a line reads as one statement or as two side by side, the grammar scores the
+    /// two lower. Without that the shape of the tree decided, and a comment on the line before
+    /// changed it.
+    #[test]
+    fn a_comment_does_not_change_how_the_next_line_reads() {
+        for next in [
+            "void f() { }\n",
+            "String f()\n{\n  1\n}\n",
+            "byte[] f(x) { }\n",
+            "proguardFiles getDefaultProguardFile('x'), 'y'\n",
+            "version gitVersion()\n",
+            "label name(X)\n",
+            "interface A {\n  int a() // c\n  @N String f()\n}\n",
+            "p++ // c\nMap<S, O> r = [a: 1]\n",
+        ] {
+            let shape = |comment: &str| {
+                let src = format!("a(){comment}\n{next}").replace(" // c", comment);
+                let tree = super::parse(&src);
+                assert!(!tree.root_node().has_error(), "{src}");
+                tree.root_node().to_sexp().replace(" (line_comment)", "")
+            };
+            assert_eq!(shape(" // c"), shape(""), "{next}");
+        }
+    }
+
+    /// A `;` after a whole statement changes nothing: each of these lines could also have
+    /// been read together with the next one, or its `{ }` as a closure.
+    #[test]
+    fn a_statement_reads_the_same_with_a_semicolon_after_it() {
+        for (first, next) in [
+            ("if (a) return", "[1].each { b }"),
+            ("def x = (a)", "[k: x]"),
+            ("def x = (a)", "!x"),
+            ("p++", "Map<A, B> f(x) { x }"),
+            ("p++", "Map<A, B> r = [:]"),
+            ("if (k) {\n  F<A> f = a -> a.b()", "  b(f)\n}"),
+            ("def k() {\n  println x", "  (a)\n}"),
+            ("k {\n  delete tree(d) { f ->\n    a()", "    b()\n  }\n}"),
+        ] {
+            let shape = |end: &str| {
+                let src = format!("{first}{end}\n{next}\n");
+                let tree = super::parse(&src);
+                assert!(!tree.root_node().has_error(), "{src}");
+                tree.root_node().to_sexp()
+            };
+            assert_eq!(shape(""), shape(";"), "{first} | {next}");
+        }
+    }
+
     #[test]
     fn a_file_past_the_step_limit_does_not_parse() {
         // each cast or lambda redoes the ones around it (#312)
