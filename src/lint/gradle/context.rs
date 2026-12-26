@@ -24,7 +24,7 @@ pub(super) const MAX_WRAPPER_BYTES: u64 = 64 * 1024;
 /// and (on Unix) its status-change time, which a `chmod` moves too.
 /// ponytail: a rewrite to the same length within one tick of the filesystem's clock (ns on
 /// APFS, a few ms on some Linux filesystems), or a permission change on a system without a
-/// status-change time, goes unseen until the next change or `clear`.
+/// status-change time, goes unseen until the next change, or for this cache until `clear`.
 pub(crate) type Stamp = (bool, u64, Option<SystemTime>, Option<(i64, i64)>);
 
 /// A wrapper's Gradle version, (major, minor).

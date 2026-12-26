@@ -48,12 +48,14 @@ pub struct Projects {
     cache: Mutex<HashMap<PathBuf, Arc<OnceLock<Index>>>>,
     /// Each project's classes, by simple name, with each declaration's superclass
     classes: Mutex<HashMap<PathBuf, Arc<OnceLock<Classes>>>>,
-    /// Each file's own classes, with its `Stamp` when read. Kept by `clear`, so after a save
-    /// only the files that changed are parsed again.
-    parsed: Mutex<HashMap<PathBuf, (Stamp, Arc<Classes>)>>,
+    /// Each project's files' own classes, with each file's `Stamp` when read. Kept by `clear`,
+    /// so after a save only the files that changed are parsed again.
+    parsed: Mutex<HashMap<PathBuf, Arc<Parsed>>>,
     /// Each directory's Gradle wrapper version and `.gradle` scripts
     gradle: super::gradle::Cache,
 }
+
+type Parsed = HashMap<PathBuf, (Stamp, Arc<Classes>)>;
 
 /// Whether the class of a name is a Spock spec (`Projects::spec_base`).
 type SpecBase<'a> = Box<dyn Fn(&str) -> Option<bool> + 'a>;
@@ -164,24 +166,27 @@ impl Projects {
             return classes;
         }
         let parsed = || self.parsed.lock().unwrap_or_else(|e| e.into_inner());
-        let known = parsed().clone();
+        let known = parsed().get(root).cloned().unwrap_or_default();
         // the lint workers all wait for this, so it has every core
         let found = par_map(&files, |f| {
             // before the read, so a change after it is seen the next time
-            let now = stamp(f);
+            let mut now = stamp(f);
             if let Some((then, classes)) = known.get(f)
                 && now.as_ref() == Some(then)
             {
                 return Ok((now, classes.clone()));
             }
             let mut classes = Classes::new();
-            if let Ok(src) = std::fs::read_to_string(f)
-                && src.contains("class")
-            {
-                let tree = crate::parse(&src);
-                if !tree.root_node().has_error() {
-                    super::spock::classes(tree.root_node(), &src, &mut classes);
+            match std::fs::read(f).map(String::from_utf8) {
+                Ok(Ok(src)) if src.contains("class") => {
+                    let tree = crate::parse(&src);
+                    if !tree.root_node().has_error() {
+                        super::spock::classes(tree.root_node(), &src, &mut classes);
+                    }
                 }
+                Ok(_) => {}
+                // not kept, so it is tried again the next time
+                Err(_) => now = None,
             }
             Ok((now, Arc::new(classes)))
         });
@@ -189,18 +194,18 @@ impl Projects {
         let Ok(found) = found.into_iter().collect::<Result<Vec<_>, _>>() else {
             return classes;
         };
-        let mut parsed = parsed();
-        // a file that is gone, or that a config now excludes
-        parsed.retain(|f, _| !f.starts_with(root));
+        // anew, without the files that are gone or that a config now excludes
+        let mut kept = Parsed::new();
         for (f, (stamp, its)) in files.into_iter().zip(found) {
             for (name, sups) in its.iter() {
                 let all: &mut Vec<_> = classes.entry(name.clone()).or_default();
                 all.extend(sups.iter().cloned());
             }
             if let Some(stamp) = stamp {
-                parsed.insert(f, (stamp, its));
+                kept.insert(f, (stamp, its));
             }
         }
+        parsed().insert(root.to_path_buf(), Arc::new(kept));
         classes
     }
 
@@ -534,7 +539,11 @@ mod tests {
         let projects = Projects::new(None);
         let spec =
             |name: &str| super::super::spock::spec(&projects.classes_of(&root), name, &|_| None);
-        let kept = |name: &str| projects.parsed.lock().unwrap()[&root.join(name)].1.clone();
+        let kept = |name: &str| {
+            projects.parsed.lock().unwrap()[&root][&root.join(name)]
+                .1
+                .clone()
+        };
         assert_eq!(spec("A"), Some(true));
         let (a, b) = (kept("A.groovy"), kept("B.groovy"));
         projects.clear();
@@ -546,7 +555,11 @@ mod tests {
         assert_eq!(spec("A"), Some(false), "the change is seen");
         assert!(Arc::ptr_eq(&a, &kept("A.groovy")), "A was not parsed again");
         assert!(!Arc::ptr_eq(&b, &kept("B.groovy")));
-        assert_eq!(projects.parsed.lock().unwrap().len(), 2, "C is forgotten");
+        assert_eq!(
+            projects.parsed.lock().unwrap()[&root].len(),
+            2,
+            "C is forgotten"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

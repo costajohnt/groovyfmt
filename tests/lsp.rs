@@ -1167,7 +1167,7 @@ fn a_client_that_resolves_gets_edits_only_when_it_asks() {
     let mut srv = Server::start(&d.0);
     let r = srv.result(
         "initialize",
-        r#"{"capabilities":{"textDocument":{"codeAction":{"resolveSupport":{"properties":["edit"]}}}}}"#,
+        r#"{"capabilities":{"textDocument":{"codeAction":{"dataSupport":true,"resolveSupport":{"properties":["edit"]}}}}}"#,
     );
     let provider = r.get("capabilities").get("codeActionProvider");
     assert_eq!(provider.get("resolveProvider"), &Value::Bool(true));
@@ -1195,6 +1195,15 @@ fn a_client_that_resolves_gets_edits_only_when_it_asks() {
         let e = r.get("edit").get("changes").get(&u).arr();
         assert_eq!(apply(MESSY, e, false), want);
     }
+    // a single fix with a mangled place isn't taken for the fix of everything
+    let mangled = json::write(one).replace("\"line\":2,\"col\"", "\"line\":2.0,\"col\"");
+    assert_ne!(mangled, json::write(one));
+    let r = srv.request("codeAction/resolve", &mangled);
+    assert_eq!(r.get("error").get("code"), &Value::Num("-32602".into()));
+    // a fix there is nothing for says so
+    let gone = json::write(one).replace("a.Unused", "a.Other");
+    let r = srv.request("codeAction/resolve", &gone);
+    assert_eq!(r.get("error").get("code"), &Value::Num("-32803".into()));
     // the document changed since: no edit against text the client no longer has
     srv.notify(
         "textDocument/didChange",

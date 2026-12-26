@@ -39,6 +39,7 @@ const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 const SERVER_NOT_INITIALIZED: i32 = -32002;
 const CONTENT_MODIFIED: i32 = -32801;
+const REQUEST_FAILED: i32 = -32803;
 
 const FIX_ALL: &str = "source.fixAll.groovyfmt";
 
@@ -348,6 +349,8 @@ struct Server {
 }
 
 type Reply = Result<String, (i32, String)>;
+/// A document's text after a fix, or why there is none.
+type Fixed = Result<String, &'static str>;
 
 impl Server {
     fn setup(&self, doc: &Doc) -> Setup {
@@ -533,23 +536,20 @@ impl Server {
         let uri = js(params.get("textDocument").get("uri").str().unwrap_or(""));
         let version = doc.version.as_deref().unwrap_or("null");
         // the edit, or for a client that asks for it later, what `resolve` finds it by; a fix
-        // that turns out to be refused is then offered without one
-        let action = |title: &str,
-                      kind: &str,
-                      extra: &str,
-                      which: &str,
-                      fix: &dyn Fn() -> Option<String>| {
-            let edit = if self.resolves {
-                format!("\"data\":{{\"uri\":{uri},\"version\":{version}{which}}}")
-            } else {
-                format!("\"edit\":{}", workspace_edit(&uri, &lines, &fix()?))
+        // that turns out to be refused is then offered, and picking it says why
+        let action =
+            |title: &str, kind: &str, extra: &str, which: &str, fix: &dyn Fn() -> Fixed| {
+                let edit = if self.resolves {
+                    format!("\"data\":{{\"uri\":{uri},\"version\":{version}{which}}}")
+                } else {
+                    format!("\"edit\":{}", workspace_edit(&uri, &lines, &fix().ok()?))
+                };
+                Some(format!(
+                    "{{\"title\":{},\"kind\":{}{extra},{edit}}}",
+                    js(title),
+                    js(kind)
+                ))
             };
-            Some(format!(
-                "{{\"title\":{},\"kind\":{}{extra},{edit}}}",
-                js(title),
-                js(kind)
-            ))
-        };
         let mut out = Vec::new();
         if want("quickfix") {
             let r = params.get("range");
@@ -609,12 +609,7 @@ impl Server {
     }
 
     /// The document with the violation at (rule, line, column) with this message fixed.
-    fn fix_one(
-        &self,
-        doc: &Doc,
-        cfg: &Config,
-        which: (&str, usize, usize, &str),
-    ) -> Option<String> {
+    fn fix_one(&self, doc: &Doc, cfg: &Config, which: (&str, usize, usize, &str)) -> Fixed {
         // ponytail: "this violation" is matched by rule, place and message, so if fixing it
         // exposes an identical one where it was (a third copy of an import), that one goes
         // too; fix's checks still apply to the result
@@ -624,12 +619,7 @@ impl Server {
     }
 
     /// The document with everything fixed that the config enables and the baseline doesn't hold.
-    fn fix_all(
-        &self,
-        doc: &Doc,
-        cfg: &Config,
-        base: Option<&(Arc<Baseline>, String)>,
-    ) -> Option<String> {
+    fn fix_all(&self, doc: &Doc, cfg: &Config, base: Option<&(Arc<Baseline>, String)>) -> Fixed {
         self.fix(doc, cfg, |v, text| {
             cfg.rule_enabled(v.rule)
                 && !base.is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
@@ -641,7 +631,7 @@ impl Server {
         doc: &Doc,
         cfg: &Config,
         wanted: impl Fn(&lint::Violation, &str) -> bool,
-    ) -> Option<String> {
+    ) -> Fixed {
         let compile = cfg.gradle_compile_replacement.as_deref();
         match fix::fix(
             &doc.path,
@@ -650,12 +640,13 @@ impl Server {
             &self.projects.gradle_context(),
             wanted,
         ) {
-            Fix::Fixed(new, _) => Some(new),
-            _ => None,
+            Fix::Fixed(new, _) => Ok(new),
+            Fix::Refused(why) => Err(why),
+            Fix::Nothing => Err("there is nothing left to fix"),
         }
     }
 
-    /// `codeAction/resolve`: the action again, with its edit (none if the fix is refused).
+    /// `codeAction/resolve`: the action again, with its edit; an error if the fix is refused.
     fn resolve(&self, action: &Value) -> Reply {
         let data = action.get("data");
         let Value::Obj(members) = action else {
@@ -677,32 +668,33 @@ impl Server {
             return Err(changed());
         };
         let num = |k: &str| data.get(k).u32().map(|n| n as usize);
-        let new = match (
-            data.get("rule").str(),
-            num("line"),
-            num("col"),
-            data.get("message").str(),
-        ) {
-            (Some(rule), Some(line), Some(col), Some(message)) => {
-                self.fix_one(doc, &cfg, (rule, line, col, message))
-            }
-            _ => match self.baseline_of(doc, &cfg) {
-                Ok(base) => self.fix_all(doc, &cfg, base.as_ref()),
-                Err(e) => return Err((INTERNAL_ERROR, e)),
-            },
-        };
+        let new = if data.get("rule").is_null() {
+            let base = self
+                .baseline_of(doc, &cfg)
+                .map_err(|e| (REQUEST_FAILED, e))?;
+            self.fix_all(doc, &cfg, base.as_ref())
+        } else {
+            let (Some(rule), Some(line), Some(col), Some(message)) = (
+                data.get("rule").str(),
+                num("line"),
+                num("col"),
+                data.get("message").str(),
+            ) else {
+                return Err((INVALID_PARAMS, "not an action of this server".into()));
+            };
+            self.fix_one(doc, &cfg, (rule, line, col, message))
+        }
+        .map_err(|why| (REQUEST_FAILED, format!("not fixed: {why}")))?;
         let mut parts: Vec<String> = members
             .iter()
             .filter(|(k, _)| k != "edit")
             .map(|(k, v)| format!("{}:{}", js(k), json::write(v)))
             .collect();
-        if let Some(new) = new {
-            let lines = Lines::new(&doc.text, self.utf8);
-            parts.push(format!(
-                "\"edit\":{}",
-                workspace_edit(&js(uri), &lines, &new)
-            ));
-        }
+        let lines = Lines::new(&doc.text, self.utf8);
+        parts.push(format!(
+            "\"edit\":{}",
+            workspace_edit(&js(uri), &lines, &new)
+        ));
         Ok(format!("{{{}}}", parts.join(",")))
     }
 
@@ -737,15 +729,14 @@ impl Server {
             .arr()
             .iter()
             .any(|e| e.str() == Some("utf-8"));
-        self.resolves = params
+        let actions = params
             .get("capabilities")
             .get("textDocument")
-            .get("codeAction")
-            .get("resolveSupport")
-            .get("properties")
-            .arr()
-            .iter()
-            .any(|p| p.str() == Some("edit"));
+            .get("codeAction");
+        let resolvable = actions.get("resolveSupport").get("properties").arr();
+        // `data` is what an action is found again by
+        self.resolves = resolvable.iter().any(|p| p.str() == Some("edit"))
+            && actions.get("dataSupport") == &Value::Bool(true);
         self.initialized = true;
         let resolve = if self.resolves {
             ",\"resolveProvider\":true"
@@ -831,11 +822,13 @@ impl Server {
             // a file on disk changed: what the other files use may have too
             "textDocument/didSave" => {
                 self.projects.clear();
+                self.baselines.borrow_mut().clear();
                 self.publish(&uri);
             }
             // a config may have changed: diagnostics again for every open document
             "workspace/didChangeConfiguration" | "workspace/didChangeWatchedFiles" => {
                 self.projects.clear();
+                self.baselines.borrow_mut().clear();
                 let uris: Vec<String> = self.docs.keys().cloned().collect();
                 for u in uris {
                     self.publish(&u);

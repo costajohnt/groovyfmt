@@ -85,6 +85,8 @@ async function trusted(): Promise<void> {
     uri,
     new vscode.Range(0, 0, doc.lineCount, 0),
     'source.fixAll.groovyfmt',
+    // the server gives an edit when asked for it, so have VS Code ask
+    10,
   );
   const fixAll = actions.find((a) => a.kind?.value === 'source.fixAll.groovyfmt');
   assert.ok(fixAll?.edit, `no fix-all action in ${JSON.stringify(actions.map((a) => a.title))}`);
