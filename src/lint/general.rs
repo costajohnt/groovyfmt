@@ -4,7 +4,7 @@
 
 use super::{Edit, Rule, Violation, at, own_lines, unused};
 use crate::text;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
 
 pub(super) const RULES: &[Rule] = &[
@@ -159,10 +159,19 @@ pub(super) const RULES: &[Rule] = &[
 
 /// This module's rules on node `n`, whose kind is `kind`, in `lint_with`'s preorder walk:
 /// `rest` is the nodes after it.
-pub(super) fn node(src: &str, kind: &str, n: Node, rest: &[Node], v: &mut Vec<Violation>) {
+/// `kept` is the `;`s found so far that must stay (`kept_semicolons`).
+pub(super) fn node(
+    src: &str,
+    kind: &str,
+    n: Node,
+    rest: &[Node],
+    kept: &mut HashSet<usize>,
+    v: &mut Vec<Violation>,
+) {
+    kept_semicolons(src, kind, n, kept);
     match kind {
         "string_literal" => unnecessary_gstring(src, n, v),
-        ";" => unnecessary_semicolon(src, n, rest, v),
+        ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(n, rest, v),
         "catch_clause" => empty_catch(src, n, v),
         "if_statement" => if_statement(n, v),
         "while_statement" if !condition_works(n) => {
@@ -305,6 +314,7 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
     // Hubitat appends an `#include`d library to the file, and the library uses the file's
     // imports, so in such a file none can be removed (#192)
     let include = hubitat_include(src, tree.root_node());
+    let rebound = rebound(src, &decls);
     let mut seen = HashSet::new();
     for d in decls.iter().copied() {
         let (name, symbol) = import_name(d, src);
@@ -336,7 +346,7 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
             // The last import of a simple name wins, so with another import of the name
             // between the copies, `import p.A` / `import q.A` / `import p.A`, removing the
             // later copy switches the class (#192): leave them all
-            let rebinds = !star && rebound(src, &decls, d);
+            let rebinds = !star && rebound.contains(symbol);
             v.push(Violation {
                 fix: fix.filter(|_| !rebinds),
                 ..at(d, "DuplicateImport", format!("Duplicate import: {full}"))
@@ -369,16 +379,19 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
     }
 }
 
-/// Whether an import other than a copy of `d`, and not a `.*` one, brings in the simple
-/// name (or alias) `d` does: then which class the name means hangs on their order.
-pub(crate) fn rebound(src: &str, decls: &[Node], d: Node) -> bool {
-    let (name, symbol) = import_name(d, src);
-    decls.iter().any(|&e| {
-        let (n, s) = import_name(e, src);
-        !import_has(e, ".*")
-            && s == symbol
-            && (n != name || import_has(e, "static") != import_has(d, "static"))
-    })
+/// The simple names (or aliases) that imports other than copies of one another, `.*` ones
+/// aside, bring in: which class such a name means hangs on their order.
+pub(super) fn rebound<'a>(src: &'a str, decls: &[Node<'a>]) -> HashSet<&'a str> {
+    let mut first = HashMap::new();
+    let mut out = HashSet::new();
+    for &d in decls.iter().filter(|d| !import_has(**d, ".*")) {
+        let (name, symbol) = import_name(d, src);
+        let import = (name, import_has(d, "static"));
+        if first.entry(symbol).or_insert_with(|| import.clone()) != &import {
+            out.insert(symbol);
+        }
+    }
+    out
 }
 
 /// Whether the file has a Hubitat `#include ns.Library` line (the grammar reads it as a
@@ -466,25 +479,47 @@ fn unnecessary_gstring(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one that is a loop's
-/// empty body (`while (it.next());`), or one before a line starting with `{`
-/// (`foo();` then `{ -> x }.call()`) or `++` / `--` (`a[0];` then `++n`): either way
-/// removing it would change the program, here by making the closure an argument of the
-/// statement before, or the `++` a postfix increment of it. Nor one between top-level
-/// statements or class members that Groovy 3+ would join into a method declaration
-/// (`joins_declaration`).
-fn unnecessary_semicolon(src: &str, n: Node, rest: &[Node], v: &mut Vec<Violation>) {
-    if n.parent().is_some_and(|p| {
-        p.kind().contains("enum")
-            || p.kind() == "for_statement"
-            || (p.kind() == "while_statement" && p.child_by_field_name("body") == Some(n))
-            || (matches!(p.kind(), "source_file" | "class_body")
-                && statement_beside(n, Node::prev_sibling)
-                    .zip(statement_beside(n, Node::next_sibling))
-                    .is_some_and(|(a, b)| joins_declaration(src, a, b)))
-    }) {
+/// Adds to `kept` the start of each `;` right in `n` that UnnecessarySemicolon leaves alone:
+/// a loop's empty body (`while (it.next());`) or a `for` header's, an enum's, and one between
+/// top-level statements or class members that Groovy 3+ would join into a method declaration
+/// (`joins_declaration`). Found from the parent, in one pass over its children: from each `;`,
+/// `parent()` and the sibling calls start over, which was quadratic on a run of them (#311).
+fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
+    let all = kind.contains("enum") || kind == "for_statement";
+    if kind == "while_statement" {
+        kept.extend(
+            n.child_by_field_name("body")
+                .filter(|b| b.kind() == ";")
+                .map(|b| b.start_byte()),
+        );
+    }
+    if !all && !matches!(kind, "source_file" | "class_body") {
         return;
     }
+    // the statement before, and the `;`s since
+    let (mut last, mut since) = (None, Vec::new());
+    for c in n.children(&mut n.walk()) {
+        if c.kind() == ";" {
+            if all {
+                kept.insert(c.start_byte());
+            } else {
+                since.push(c.start_byte());
+            }
+        } else if !c.kind().contains("comment") {
+            if !since.is_empty() && last.is_some_and(|l| joins_declaration(src, l, c)) {
+                kept.extend(&since);
+            }
+            since.clear();
+            last = Some(c);
+        }
+    }
+}
+
+/// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one in `kept_semicolons`,
+/// nor one before a line starting with `{` (`foo();` then `{ -> x }.call()`) or `++` / `--`
+/// (`a[0];` then `++n`): either way removing it would change the program, here by making the
+/// closure an argument of the statement before, or the `++` a postfix increment of it.
+fn unnecessary_semicolon(n: Node, rest: &[Node], v: &mut Vec<Violation>) {
     let row = n.start_position().row;
     // next leaf in document order, ignoring comments
     let next = rest
@@ -503,15 +538,6 @@ fn unnecessary_semicolon(src: &str, n: Node, rest: &[Node], v: &mut Vec<Violatio
             )
         });
     }
-}
-
-/// The statement next to `n` in the direction of `step`, past comments and other `;`s.
-fn statement_beside<'t>(n: Node<'t>, step: fn(&Node<'t>) -> Option<Node<'t>>) -> Option<Node<'t>> {
-    let mut x = step(&n)?;
-    while x.kind().contains("comment") || x.kind() == ";" {
-        x = step(&x)?;
-    }
-    x.is_named().then_some(x)
 }
 
 /// Whether Groovy 3 and 4 read the top-level statements or class members `a` and `b`, on

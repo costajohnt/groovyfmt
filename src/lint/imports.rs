@@ -97,6 +97,7 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
             && package.as_ref() != Some(&name)
     });
     let include = hubitat_include(src, root);
+    let rebound = rebound(src, &imports);
     for &d in &imports {
         let t = text(d, src);
         // `import static`, `import a.B as C` and `@Grab(...) import x` are there for more
@@ -125,8 +126,7 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
             // the last import of a name wins, so `import q.A` before `import p.A` leaves
             // `A` meaning q.A without it (#192); an `#include`d library can use any import
             let fix = own_lines(src, d).filter(|_| {
-                class.is_none_or(|c| !declared.contains(c) && !rebound(src, &imports, d))
-                    && !include
+                class.is_none_or(|c| !declared.contains(c) && !rebound.contains(c)) && !include
             });
             v.push(Violation {
                 fix,

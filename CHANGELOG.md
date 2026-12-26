@@ -12,6 +12,7 @@
   - GradleDependencyParentheses leaves `Impl(foo)` and `Impl(foo())` alone: without the parentheses they declare a variable and a method.
 - DuplicateCondition no longer reports a branch when a condition between the two may have changed the answer, as in `if (x) … else if ((x = y()) && q) … else if (x)`. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
 - EqualsOverloaded no longer says `==` ignores a typed `equals`. Groovy calls it when the argument has that type; `contains` and map or set lookups don't. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
+- Small repetitive files no longer take seconds: a `.gradle` file of deeply nested calls or blocks, a method chain over thousands of lines, and thousands of lone `;` or copies of one import. A 3 KB nested `.gradle` file took 12 s to lint. ([#311](https://github.com/costajohnt/groovyfmt/issues/311))
 
 ## 0.32.1 (2026-12-23)
 
