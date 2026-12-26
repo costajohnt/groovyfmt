@@ -580,8 +580,8 @@ impl Server {
         Ok(format!("[{}]", out.join(",")))
     }
 
-    /// `quiet`: a newer text of the document is waiting, so this one's diagnostics would be
-    /// replaced at once, and aren't worked out.
+    /// `quiet`: a newer change of the document is waiting, whose diagnostics replace this
+    /// one's, so they aren't worked out.
     fn open(&mut self, uri: &str, text: String, version: &Value, quiet: bool) {
         let Some(path) = uri_path(uri) else {
             return;
@@ -731,9 +731,10 @@ enum Incoming {
     End(Option<String>),
 }
 
-/// Messages waiting to be handled: read ahead on a thread of their own, so a change can be
-/// seen to be out of date. A client that sends more waits for the server, as on a pipe.
-const READ_AHEAD: usize = 64;
+/// Messages read ahead, on a thread of their own, so a change can be seen to be out of date:
+/// this many in the channel and as many in `run`'s queue. A client that sends more waits, as
+/// on a pipe. Few, since each may hold a whole document.
+const READ_AHEAD: usize = 16;
 
 /// Read messages from stdin until the end of input.
 fn read_ahead() -> Receiver<Incoming> {
@@ -762,12 +763,22 @@ fn read_ahead() -> Receiver<Incoming> {
     rx
 }
 
-/// Whether `later` is a change of the document `params` (of a change) names.
-fn changes_same(later: &Incoming, params: &Value) -> bool {
+/// Whether a later change of the document that `params` (of a change) names is in `waiting`,
+/// before the session ends.
+fn replaced(waiting: &VecDeque<Incoming>, params: &Value) -> bool {
     let uri = |p: &Value| p.get("textDocument").get("uri").str().map(str::to_string);
-    matches!(later, Incoming::Message(m)
-        if m.get("method").str() == Some("textDocument/didChange")
-            && uri(m.get("params")) == uri(params))
+    let messages = waiting.iter().filter_map(|m| match m {
+        Incoming::Message(m) => Some(m),
+        _ => None,
+    });
+    messages
+        .take_while(|m| !matches!(m.get("method").str(), Some("shutdown" | "exit")))
+        // with an id it is a request, which is refused
+        .any(|m| {
+            m.get("method").str() == Some("textDocument/didChange")
+                && m.get("id").is_null()
+                && uri(m.get("params")) == uri(params)
+        })
 }
 
 /// Serve until `exit` or the end of input: exit status 0 after `shutdown`, else 1.
@@ -836,8 +847,7 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
         {
             waiting.push_back(later);
         }
-        let replaced = method == "textDocument/didChange"
-            && waiting.iter().any(|later| changes_same(later, params));
+        let replaced = method == "textDocument/didChange" && replaced(&waiting, params);
         // a bug in formatting or linting one document fails that request, not the server
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &id {
             Some(_) => Some(s.request(method, params)),
@@ -886,6 +896,30 @@ mod tests {
 
     fn body(s: &str) -> Result<Option<Frame>, String> {
         Ok(Some(Frame::Body(s.as_bytes().to_vec())))
+    }
+
+    #[test]
+    fn only_a_later_change_of_the_document_replaces_one() {
+        let msg = |m: &str| Incoming::Message(json::parse(m).unwrap());
+        let change = |uri: &str, id: &str| {
+            msg(&format!(
+                r#"{{{id}"method":"textDocument/didChange","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+            ))
+        };
+        let params = json::parse(r#"{"textDocument":{"uri":"a"}}"#).unwrap();
+        let waiting = |ms: Vec<Incoming>| replaced(&ms.into(), &params);
+        assert!(!waiting(vec![]));
+        assert!(waiting(vec![
+            Incoming::TooLarge,
+            change("b", ""),
+            change("a", "")
+        ]));
+        assert!(!waiting(vec![change("b", "")]));
+        // a request, which stores nothing, and a change after the session's end
+        assert!(!waiting(vec![change("a", r#""id":5,"#)]));
+        let end = || msg(r#"{"id":9,"method":"shutdown"}"#);
+        assert!(!waiting(vec![end(), change("a", "")]));
+        assert!(waiting(vec![change("a", ""), end()]));
     }
 
     #[test]
