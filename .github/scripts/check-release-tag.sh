@@ -24,9 +24,10 @@ if ! grep -qF 'file("../../Cargo.toml")' editors/jetbrains/build.gradle.kts; the
   exit 1
 fi
 # the examples: `groovyfmt@v1.2.3`, `rev: v1.2.3`, `version: 1.2.3`, `version = '1.2.3'`, `version '1.2.3'`
-if stale=$(grep -nE "(groovyfmt@v|rev: v|version:? (= )?'?)[0-9]+\.[0-9]+\.[0-9]+" \
+# (a prerelease leaves them at the last release)
+if [[ $version != *-* ]] && stale=$(grep -nE "(groovyfmt@v|rev: v|version:? (= )?'?)[0-9]+\.[0-9]+\.[0-9]+" \
   README.md docs/ci.md gradle-plugin/README.md site/index.html |
-  grep -vE "(groovyfmt@v|rev: v|version:? (= )?'?)${version//./\\.}([^0-9.]|$)"); then
+  grep -vE "(groovyfmt@v|rev: v|version:? (= )?'?)${version//./\\.}([^0-9.-]|$)"); then
   echo "::error::These examples don't pin $version:"
   echo "$stale"
   exit 1
