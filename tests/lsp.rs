@@ -1109,3 +1109,53 @@ fn documents_and_messages_over_the_limits_are_left_alone() {
     assert_eq!(status, Some(0), "{err}");
     assert!(err.contains("skipped a message over"), "{err}");
 }
+
+#[test]
+fn a_change_a_newer_one_replaces_is_not_linted() {
+    let d = Dir::new("queued");
+    let u = uri(&d.write("A.groovy", ""));
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    let change = |version: u32, imports: usize| {
+        let text = (0..imports)
+            .map(|i| format!("import a.B{i}\n"))
+            .collect::<String>();
+        let body = format!(
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":{},\"version\":{version}}},\"contentChanges\":[{{\"text\":{}}}]}}}}",
+            js(&u),
+            js(&text)
+        );
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    // the first takes long enough to lint that the rest have arrived when it is done
+    let mut all = change(1, 20_000);
+    for v in 2..=30 {
+        all.push_str(&change(v, 3));
+    }
+    all.push_str(&change(31, 1));
+    srv.raw(all.as_bytes());
+    let mut seen = Vec::new();
+    loop {
+        let v = srv.recv();
+        let p = v.get("params");
+        let version = p.get("version").u32().unwrap();
+        seen.push(version);
+        if version == 31 {
+            // the last text is the one reported, and the one kept
+            assert_eq!(p.get("diagnostics").arr().len(), 1);
+            break;
+        }
+    }
+    assert!(seen.len() < 31, "every change was linted: {seen:?}");
+    let edits = srv.result(
+        "textDocument/formatting",
+        &format!(
+            "{{\"textDocument\":{{\"uri\":{}}},\"options\":{{}}}}",
+            js(&u)
+        ),
+    );
+    assert!(edits.arr().is_empty(), "{edits:?}");
+    srv.result("shutdown", "null");
+    srv.notify("exit", "null");
+    assert_eq!(srv.finish().0, Some(0));
+}
