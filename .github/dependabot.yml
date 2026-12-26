@@ -1,0 +1,29 @@
+# One pull request a month per ecosystem, and security updates as they come. Not Gradle: the
+# JetBrains plugin pins every dependency's checksum in gradle/verification-metadata.xml, which
+# Dependabot doesn't update.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /editors/vscode
+    schedule:
+      interval: monthly
+    groups:
+      npm:
+        patterns: ["*"]
+    ignore:
+      # the oldest VS Code the extension supports, not the newest
+      - dependency-name: "@types/vscode"
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
