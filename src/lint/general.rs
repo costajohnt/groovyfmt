@@ -4,7 +4,7 @@
 
 use super::{Edit, Rule, Violation, at, own_lines, unused};
 use crate::text;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
 
 pub(super) const RULES: &[Rule] = &[
@@ -159,10 +159,19 @@ pub(super) const RULES: &[Rule] = &[
 
 /// This module's rules on node `n`, whose kind is `kind`, in `lint_with`'s preorder walk:
 /// `rest` is the nodes after it.
-pub(super) fn node(src: &str, kind: &str, n: Node, rest: &[Node], v: &mut Vec<Violation>) {
+/// `kept` is the `;`s found so far that must stay (`kept_semicolons`).
+pub(super) fn node(
+    src: &str,
+    kind: &str,
+    n: Node,
+    rest: &[Node],
+    kept: &mut HashSet<usize>,
+    v: &mut Vec<Violation>,
+) {
+    kept_semicolons(src, kind, n, kept);
     match kind {
         "string_literal" => unnecessary_gstring(src, n, v),
-        ";" => unnecessary_semicolon(src, n, rest, v),
+        ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(n, rest, v),
         "catch_clause" => empty_catch(src, n, v),
         "if_statement" => if_statement(n, v),
         "while_statement" if !condition_works(n) => {
@@ -305,6 +314,7 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
     // Hubitat appends an `#include`d library to the file, and the library uses the file's
     // imports, so in such a file none can be removed (#192)
     let include = hubitat_include(src, tree.root_node());
+    let rebound = rebound(src, &decls);
     let mut seen = HashSet::new();
     for d in decls.iter().copied() {
         let (name, symbol) = import_name(d, src);
@@ -336,7 +346,7 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
             // The last import of a simple name wins, so with another import of the name
             // between the copies, `import p.A` / `import q.A` / `import p.A`, removing the
             // later copy switches the class (#192): leave them all
-            let rebinds = !star && rebound(src, &decls, d);
+            let rebinds = !star && rebound.contains(symbol);
             v.push(Violation {
                 fix: fix.filter(|_| !rebinds),
                 ..at(d, "DuplicateImport", format!("Duplicate import: {full}"))
@@ -369,16 +379,19 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
     }
 }
 
-/// Whether an import other than a copy of `d`, and not a `.*` one, brings in the simple
-/// name (or alias) `d` does: then which class the name means hangs on their order.
-pub(crate) fn rebound(src: &str, decls: &[Node], d: Node) -> bool {
-    let (name, symbol) = import_name(d, src);
-    decls.iter().any(|&e| {
-        let (n, s) = import_name(e, src);
-        !import_has(e, ".*")
-            && s == symbol
-            && (n != name || import_has(e, "static") != import_has(d, "static"))
-    })
+/// The simple names (or aliases) that imports other than copies of one another, `.*` ones
+/// aside, bring in: which class such a name means hangs on their order.
+pub(super) fn rebound<'a>(src: &'a str, decls: &[Node<'a>]) -> HashSet<&'a str> {
+    let mut first = HashMap::new();
+    let mut out = HashSet::new();
+    for &d in decls.iter().filter(|d| !import_has(**d, ".*")) {
+        let (name, symbol) = import_name(d, src);
+        let import = (name, import_has(d, "static"));
+        if first.entry(symbol).or_insert_with(|| import.clone()) != &import {
+            out.insert(symbol);
+        }
+    }
+    out
 }
 
 /// Whether the file has a Hubitat `#include ns.Library` line (the grammar reads it as a
@@ -466,24 +479,47 @@ fn unnecessary_gstring(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one that is a loop's
-/// empty body (`while (it.next());`), or one before a line starting with `{`
-/// (`foo();` then `{ -> x }.call()`) or `++` / `--` (`a[0];` then `++n`): either way
-/// removing it would change the program, here by making the closure an argument of the
-/// statement before, or the `++` a postfix increment of it. Nor one between top-level
-/// statements that Groovy 3+ would join into a method declaration (`joins_declaration`).
-fn unnecessary_semicolon(src: &str, n: Node, rest: &[Node], v: &mut Vec<Violation>) {
-    if n.parent().is_some_and(|p| {
-        p.kind().contains("enum")
-            || p.kind() == "for_statement"
-            || (p.kind() == "while_statement" && p.child_by_field_name("body") == Some(n))
-            || (p.kind() == "source_file"
-                && statement_beside(n, Node::prev_sibling)
-                    .zip(statement_beside(n, Node::next_sibling))
-                    .is_some_and(|(a, b)| joins_declaration(src, a, b)))
-    }) {
+/// Adds to `kept` the start of each `;` right in `n` that UnnecessarySemicolon leaves alone:
+/// a loop's empty body (`while (it.next());`) or a `for` header's, an enum's, and one between
+/// top-level statements or class members that Groovy 3+ would join into a method declaration
+/// (`joins_declaration`). Found from the parent, in one pass over its children: from each `;`,
+/// `parent()` and the sibling calls start over, which was quadratic on a run of them (#311).
+fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
+    let all = kind.contains("enum") || kind == "for_statement";
+    if kind == "while_statement" {
+        kept.extend(
+            n.child_by_field_name("body")
+                .filter(|b| b.kind() == ";")
+                .map(|b| b.start_byte()),
+        );
+    }
+    if !all && !matches!(kind, "source_file" | "class_body") {
         return;
     }
+    // the statement before, and the `;`s since
+    let (mut last, mut since) = (None, Vec::new());
+    for c in n.children(&mut n.walk()) {
+        if c.kind() == ";" {
+            if all {
+                kept.insert(c.start_byte());
+            } else {
+                since.push(c.start_byte());
+            }
+        } else if !c.kind().contains("comment") {
+            if !since.is_empty() && last.is_some_and(|l| joins_declaration(src, l, c)) {
+                kept.extend(&since);
+            }
+            since.clear();
+            last = Some(c);
+        }
+    }
+}
+
+/// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one in `kept_semicolons`,
+/// nor one before a line starting with `{` (`foo();` then `{ -> x }.call()`) or `++` / `--`
+/// (`a[0];` then `++n`): either way removing it would change the program, here by making the
+/// closure an argument of the statement before, or the `++` a postfix increment of it.
+fn unnecessary_semicolon(n: Node, rest: &[Node], v: &mut Vec<Violation>) {
     let row = n.start_position().row;
     // next leaf in document order, ignoring comments
     let next = rest
@@ -504,27 +540,45 @@ fn unnecessary_semicolon(src: &str, n: Node, rest: &[Node], v: &mut Vec<Violatio
     }
 }
 
-/// The statement next to `n` in the direction of `step`, past comments and other `;`s.
-fn statement_beside<'t>(n: Node<'t>, step: fn(&Node<'t>) -> Option<Node<'t>>) -> Option<Node<'t>> {
-    let mut x = step(&n)?;
-    while x.kind().contains("comment") || x.kind() == ";" {
-        x = step(&x)?;
-    }
-    x.is_named().then_some(x)
-}
-
-/// Whether Groovy 3 and 4 read the top-level statements `a` and `b`, on separate lines with
-/// no `;` between them, as one method declaration (#211): `a` a type (a name whose last part
+/// Whether Groovy 3 and 4 read the top-level statements or class members `a` and `b`, on
+/// separate lines with no `;` between them, as one method declaration (#211): `a` a type (a name whose last part
 /// is capitalized: `FOO`, `a.B`, `List<String>`, `String[]`) and `b` a call
 /// (`bar()`, `'bar'(x)`), so `FOO` then `bar()` declares `FOO bar()`, an error without a
 /// body, and `FOO` then `bar(x) { x }` silently declares a method. Groovy 2 reads two
 /// statements. Any call is taken, though only one whose arguments read as parameters
-/// (`bar(x)`, `bar(Foo)`, not `bar(1)`) joins.
+/// (`bar(x)`, `bar(Foo)`, not `bar(1)`) joins. `a` can also be a variable or field with a
+/// modifier or annotation and no type or value (`static FOO`, `def FOO`), whose name is then
+/// the type, and `b` a method or constructor with no modifier: `static FOO` then `S() { }`
+/// declares `static FOO S() { }`, and the class loses its constructor (#308).
 pub(crate) fn joins_declaration(src: &str, a: Node, b: Node) -> bool {
-    if a.kind() != "expression_statement" || b.kind() != "expression_statement" {
+    let ty = match a.kind() {
+        "expression_statement" => a,
+        "local_variable_declaration" | "field_declaration" => {
+            let mut c = a.walk();
+            let mut parts = a
+                .named_children(&mut c)
+                .filter(|n| !n.kind().contains("comment") && n.kind() != "annotation")
+                // a field's `var` is a type to the grammar
+                .filter(|n| text(*n, src) != "var");
+            match (parts.next(), parts.next()) {
+                (Some(d), None)
+                    if d.kind() == "variable_declarator"
+                        && d.child_by_field_name("value").is_none() =>
+                {
+                    d
+                }
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    if !matches!(
+        b.kind(),
+        "expression_statement" | "method_declaration" | "constructor_declaration"
+    ) {
         return false;
     }
-    let mut t = text(a, src).trim_end();
+    let mut t = text(ty, src).trim_end();
     while let Some(r) = t.strip_suffix("[]") {
         t = r.trim_end();
     }
@@ -539,16 +593,28 @@ pub(crate) fn joins_declaration(src: &str, a: Node, b: Node) -> bool {
         && t.rsplit('.')
             .next()
             .is_some_and(|p| p.trim().starts_with(char::is_uppercase));
-    let call = text(b, src);
-    let name = match call.chars().next() {
-        Some(q @ ('\'' | '"')) => call[1..].find(q).map_or(call.len(), |i| i + 2),
-        _ => call.find(|c| !ident(c)).unwrap_or(call.len()),
-    };
-    typed
-        && name > 0
-        && call[name..]
-            .trim_start_matches([' ', '\t'])
-            .starts_with('(')
+    typed && calls_by_name(src, b)
+}
+
+/// Whether `b` starts with a name, plain or any kind of string, and then a `(`, with only
+/// blanks and comments between: `bar()`, `'bar' (x)`, `bar /* c */ ()`; not `a.b()`,
+/// `int f()`, `static f()` or `(a)()`.
+fn calls_by_name(src: &str, b: Node) -> bool {
+    let mut name = b;
+    while !name.kind().contains("string")
+        && name.kind() != "quoted_identifier"
+        && let Some(c) = name.child(0)
+    {
+        name = c;
+    }
+    if !text(name, src).starts_with(|c| java_part(c) || matches!(c, '$' | '\'' | '"' | '/')) {
+        return false;
+    }
+    let mut rest = src[name.end_byte()..].trim_start_matches([' ', '\t']);
+    while let Some((_, after)) = rest.strip_prefix("/*").and_then(|r| r.split_once("*/")) {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    rest.starts_with('(')
 }
 
 /// EmptyCatchBlock, with CodeNarc's default exemption for `ignore` / `ignored` parameter names.

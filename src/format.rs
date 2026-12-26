@@ -335,6 +335,29 @@ impl LabelCache {
 /// modifier (a trailing comment after `@Requires(x) // why` is a sibling node too).
 type Step<'t> = (Node<'t>, bool);
 
+/// A line's first leaf and its ancestors, root first: the ones the walk holds, then those
+/// below them that start with the line. Not one list, since a copy per line is quadratic on a
+/// chain, which nests once per link (#311).
+struct Path<'a, 't> {
+    held: &'a [Step<'t>],
+    below: Vec<Step<'t>>,
+}
+
+impl Path<'_, '_> {
+    fn len(&self) -> usize {
+        self.held.len() + self.below.len()
+    }
+}
+
+impl<'t> std::ops::Index<usize> for Path<'_, 't> {
+    type Output = Step<'t>;
+    fn index(&self, i: usize) -> &Step<'t> {
+        self.held
+            .get(i)
+            .unwrap_or_else(|| &self.below[i - self.held.len()])
+    }
+}
+
 /// The nodes holding a byte offset, for offsets asked about in increasing order. One cursor
 /// moves forward through the tree, so a pass over every line is linear. Asking the tree
 /// per line instead (`descendant_for_byte_range`, `parent()`, `prev_sibling()`) restarts
@@ -344,6 +367,8 @@ struct Walk<'t> {
     cursor: TreeCursor<'t>,
     /// The cursor's node and its ancestors, root first.
     stack: Vec<Step<'t>>,
+    /// For each of `stack`, the start of the outermost string, comment or leaf at or above it.
+    tokens: Vec<Option<usize>>,
     /// Every child of the cursor's node ends at or before the last offset asked about.
     done: bool,
 }
@@ -353,6 +378,7 @@ impl<'t> Walk<'t> {
         Walk {
             cursor: root.walk(),
             stack: vec![(root, false)],
+            tokens: vec![token_start(root)],
             done: false,
         }
     }
@@ -374,10 +400,13 @@ impl<'t> Walk<'t> {
                         k.contains("annotation") || k.contains("modifier")
                     };
                     self.stack[depth - 1] = (self.cursor.node(), after);
+                    self.tokens.pop();
+                    self.push_token();
                     self.done = false;
                 } else {
                     self.cursor.goto_parent();
                     self.stack.pop();
+                    self.tokens.pop();
                     self.done = true;
                 }
             } else if n.start_byte() > byte {
@@ -385,12 +414,28 @@ impl<'t> Walk<'t> {
                 break depth.saturating_sub(1).max(1);
             } else if !self.done && self.cursor.goto_first_child() {
                 self.stack.push((self.cursor.node(), false));
+                self.push_token();
             } else {
                 break depth;
             }
         };
         &self.stack[..keep]
     }
+
+    /// The entry of `tokens` for the cursor's node, the entries above it being there.
+    fn push_token(&mut self) {
+        let above = self.tokens.last().copied().flatten();
+        self.tokens
+            .push(above.or_else(|| token_start(self.cursor.node())));
+    }
+}
+
+/// Where `n` starts, if it is a string, a comment or a leaf.
+fn token_start(n: Node) -> Option<usize> {
+    let k = n.kind();
+    // ponytail: kind-name sniffing is grammar-specific; the token check in format() catches misses.
+    (n.child_count() == 0 || k.contains("string") || k.contains("comment") || k.contains("doc"))
+        .then(|| n.start_byte())
 }
 
 /// True when `byte` falls strictly inside a string or comment token (not at its first byte).
@@ -398,26 +443,23 @@ fn inside_token(walk: &mut Walk, byte: usize, src: &str) -> bool {
     if byte >= src.len() {
         return false;
     }
-    walk.seek(byte).iter().any(|(node, _)| {
-        let k = node.kind();
-        // ponytail: kind-name sniffing is grammar-specific; the token check in format() catches misses.
-        node.start_byte() < byte
-            && (node.child_count() == 0
-                || k.contains("string")
-                || k.contains("comment")
-                || k.contains("doc"))
-    })
+    // the outermost starts first, so it decides for all of them
+    let depth = walk.seek(byte).len();
+    walk.tokens[depth - 1].is_some_and(|start| start < byte)
 }
 
-/// The leaf at `pos` and its ancestors, root first.
-fn leaf_path<'t>(walk: &mut Walk<'t>, pos: usize) -> Vec<Step<'t>> {
-    let mut path = walk.seek(pos).to_vec();
+/// The leaf at `pos` and its ancestors.
+fn leaf_path<'a, 't>(walk: &'a mut Walk<'t>, pos: usize) -> Path<'a, 't> {
+    let mut path = Path {
+        held: walk.seek(pos),
+        below: Vec::new(),
+    };
     while let Some(c) = path[path.len() - 1]
         .0
         .child(0)
         .filter(|c| c.start_byte() == pos)
     {
-        path.push((c, false));
+        path.below.push((c, false));
     }
     path
 }
@@ -426,7 +468,7 @@ fn leaf_path<'t>(walk: &mut Walk<'t>, pos: usize) -> Vec<Step<'t>> {
 /// plus one step, except closers, `else`/`catch`/`finally`, Spock labels, and lines after
 /// annotations. `path` is the line's first leaf and its ancestors, root first.
 fn indent_for(
-    path: &[Step],
+    path: &Path,
     src: &str,
     row_indent: &[usize],
     verbatim: &[bool],
@@ -506,10 +548,9 @@ fn indent_for(
     // that line's indent is the string's text, so indent from the statement around it (#144).
     if verbatim.get(anchor_row) == Some(&true)
         && a.child(0).is_some_and(|c| text(c, src) == "{")
-        && let Some(r) = path[..i - 1]
-            .iter()
+        && let Some(r) = (0..i - 1)
             .rev()
-            .map(|(n, _)| n.start_position().row)
+            .map(|k| path[k].0.start_position().row)
             .find(|&r| r < anchor_row && verbatim.get(r) == Some(&false))
     {
         anchor_row = r;
@@ -1000,6 +1041,16 @@ mod tests {
     fn annotation_with_trailing_comment() {
         let src = "class T {\n    @Requires(X) // why\n    def f() {\n        a()\n    }\n}\n";
         assert_eq!(fmt(src), src);
+    }
+
+    #[test]
+    fn long_chains_stay_linear() {
+        // #311: 8,000 links took over 4 s in a release build, each line copying the path to it
+        let run = |n: usize| {
+            let src = format!("a{}\n", "\n    .b".repeat(n));
+            assert_eq!(fmt(&src), src);
+        };
+        crate::scaling::assert_scales_up_to("chains", run, 1_000, 64_000, 4, 8);
     }
 
     #[test]

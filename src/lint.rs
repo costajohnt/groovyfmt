@@ -172,6 +172,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     general::imports(src, &tree, &mut v);
     jenkins::check(path, src, tree.root_node(), &mut v);
     gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
+    let mut kept = std::collections::HashSet::new();
     let mut nodes = Vec::new();
     crate::preorder(tree.root_node(), |n| {
         nodes.push(n);
@@ -192,7 +193,14 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
                 }
             }
         }
-        general::node(src, kind, n, nodes.get(i + 1..).unwrap_or(&[]), &mut v);
+        general::node(
+            src,
+            kind,
+            n,
+            nodes.get(i + 1..).unwrap_or(&[]),
+            &mut kept,
+            &mut v,
+        );
         if kind == "class_declaration" {
             spock::class(src, n, &local, &*base.spec_base, &mut v);
         }
@@ -487,6 +495,32 @@ mod tests {
     fn comments_count_whole_words_only() {
         let src = "import a.List\nimport a.Linked\n// Listing, {@link Linked#x}\nclass X {}\n";
         assert_eq!(rules(src), vec![("UnusedImport", 1)]);
+    }
+
+    #[test]
+    fn small_repetitive_files_stay_fast() {
+        // #311: 4,000 of either took 6 to 9 s in a release build
+        for line in [";\n", "import a.B\n"] {
+            let run = |n: usize| {
+                std::hint::black_box(lint(&line.repeat(n)).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(line, run, 1_000, 256_000, 4, 8);
+        }
+        let run = |n: usize| {
+            let src = format!("class A {{\n{}}}\n", "int a;;\n".repeat(n));
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("; in a class", run, 1_000, 256_000, 4, 8);
+        // 800 deep (3 KB) took 12 s: every name climbed to the root, a step at a time from
+        // the root down. Quadratic still, as each node asks for its parent; not cubic (64x).
+        for (open, close) in [("x=(", ")"), ("a.b(", ")"), ("tasks.x { ", "}")] {
+            let run = |n: usize| {
+                let src = format!("{}1{}\n", open.repeat(n), close.repeat(n));
+                let path = Path::new("build.gradle");
+                std::hint::black_box(lint_file(path, &src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(open, run, 100, 3_200, 4, 32);
+        }
     }
 
     #[test]
@@ -842,8 +876,36 @@ mod tests {
             // conservative: Groovy reads these two statements, as no argument can be a parameter
             "FOO;\nbar(1)\n",
             "FOO;\nbar(x.y)\n",
+            // #308, on 2.5.23, 3.0.22 and 4.0.24: a declaration with no type gives its name
+            // as the type, also in a class, where the next member is the constructor
+            "def FOO;\nbar()\n",
+            "@Field FOO;\nbar()\n",
+            "def FOO;\n'bar'()\n",
+            "class S {\n  static FOO;\n  S() { }\n}\n",
+            "class S {\n  private FOO;\n\n  S() { }\n}\n",
+            "class S {\n  @Deprecated FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO; // c\n  /* d */ S() { }\n}\n",
+            "class S {\n  static var FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO;\n  S /* c */ () { }\n}\n",
+            "FOO;\nbar /* c */ () { 1 }\n",
+            "def FOO;\n$/bar/$() { 1 }\n",
+            "def FOO;\n/bar/()\n",
+            "def FOO;\n'''bar'''()\n",
+            "def FOO;\n'it\\'s'()\n",
         ] {
             assert_eq!(semis(src), 0, "{src:?}");
+        }
+        // still two members or statements without the `;` on all three
+        for src in [
+            "class S {\n  static foo;\n  S() { }\n}\n",
+            "class S {\n  static Object FOO;\n  S() { }\n}\n",
+            "class S {\n  static A, FOO;\n  S() { }\n}\n",
+            "class S {\n  static A = FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO;\n  private S() { }\n}\n",
+            "class S {\n  static FOO;\n  @Deprecated S() { }\n}\n",
+            "def f() {\n  def FOO;\n  bar()\n}\n",
+        ] {
+            assert_eq!(semis(src), 1, "{src:?}");
         }
         // same meaning without the `;` on all three
         for src in [
