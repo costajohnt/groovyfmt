@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -39,6 +40,30 @@ final class Provisioner {
         } catch (IOException | NullPointerException e) {
             throw new IllegalStateException("groovyfmt plugin: version.txt is missing from the plugin jar", e);
         }
+    }
+
+    /** The SHA-256 of each of this plugin version's archives, by target; empty unless a release build made it. */
+    private static Properties embeddedChecksums() {
+        Properties p = new Properties();
+        try (InputStream in = Provisioner.class.getResourceAsStream("checksums.properties")) {
+            if (in != null) p.load(in);
+        } catch (IOException e) {
+            throw new IllegalStateException("groovyfmt plugin: checksums.properties can't be read", e);
+        }
+        return p;
+    }
+
+    /**
+     * What the archive for {@code target} must hash to by {@code embedded}, or null when that says nothing about
+     * {@code version} (another version than the plugin's was asked for) and the release's .sha256 has to do.
+     */
+    static String expectedSha256(Properties embedded, String version, String target) {
+        if (!version.equals(embedded.getProperty("version"))) return null;
+        String sha = embedded.getProperty(target);
+        if (sha == null) {
+            throw new GradleException("groovyfmt: the plugin has no checksum for " + target + " " + version);
+        }
+        return sha;
     }
 
     /** The release target for a JVM's {@code os.name} and {@code os.arch}. */
@@ -90,24 +115,26 @@ final class Provisioner {
         try {
             Path tgz = tmp.resolve(archive);
             Path sha = tmp.resolve(archive + ".sha256");
+            // from the plugin itself, so a replaced release doesn't pass with a replaced .sha256
+            String expected = expectedSha256(embeddedChecksums(), m.group(1), target);
             if (baseUrl != null) {
                 // Tests: a local "release", <base>/<tag>/<asset>. The token is never sent here.
                 String base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
                 fetch(URI.create(base + tag + "/" + archive), null, null, tgz);
-                fetch(URI.create(base + tag + "/" + archive + ".sha256"), null, null, sha);
+                if (expected == null) fetch(URI.create(base + tag + "/" + archive + ".sha256"), null, null, sha);
             } else if (token != null) {
                 // Works for private repositories too: the API asset endpoint redirects to a signed URL.
                 Path release = tmp.resolve("release.json");
                 fetch(URI.create("https://api.github.com/repos/" + REPO + "/releases/tags/" + tag), token, "application/vnd.github+json", release);
                 String json = Files.readString(release);
                 fetch(URI.create(assetApiUrl(json, archive)), token, "application/octet-stream", tgz);
-                fetch(URI.create(assetApiUrl(json, archive + ".sha256")), token, "application/octet-stream", sha);
+                if (expected == null) fetch(URI.create(assetApiUrl(json, archive + ".sha256")), token, "application/octet-stream", sha);
             } else {
                 String base = "https://github.com/" + REPO + "/releases/download/" + tag + "/";
                 fetch(URI.create(base + archive), null, null, tgz);
-                fetch(URI.create(base + archive + ".sha256"), null, null, sha);
+                if (expected == null) fetch(URI.create(base + archive + ".sha256"), null, null, sha);
             }
-            verify(tgz, Files.readString(sha, StandardCharsets.UTF_8));
+            verify(tgz, expected != null ? expected : Files.readString(sha, StandardCharsets.UTF_8));
             Path extracted = tmp.resolve(exeName(target));
             String entry = "groovyfmt-" + tag + "-" + target + "/" + exeName(target);
             if (isWindows(target)) {
@@ -238,7 +265,7 @@ final class Provisioner {
      * Downloads {@code uri} to {@code dest}. Redirects are followed by hand so the token goes only to the host it was
      * meant for (api.github.com), never to the storage host a release asset redirects to, and never in a URL.
      */
-    private static void fetch(URI uri, String token, String accept, Path dest) throws IOException {
+    static void fetch(URI uri, String token, String accept, Path dest) throws IOException {
         if (!uri.getScheme().startsWith("http")) {
             try (InputStream in = uri.toURL().openStream()) {
                 Files.copy(in, dest, StandardCopyOption.REPLACE_EXISTING);
@@ -255,7 +282,7 @@ final class Provisioner {
         for (int hop = 0; hop < 10; hop++) {
             HttpRequest.Builder req = HttpRequest.newBuilder(current).timeout(Duration.ofMinutes(5)).header("User-Agent", "groovyfmt-gradle-plugin");
             if (accept != null) req.header("Accept", accept);
-            if (token != null && "https".equals(current.getScheme()) && tokenHost.equals(current.getHost())) {
+            if (token != null && takesToken(current, tokenHost)) {
                 req.header("Authorization", "Bearer " + token);
             }
             HttpResponse<Path> resp;
@@ -283,6 +310,11 @@ final class Provisioner {
             return;
         }
         throw new GradleException("groovyfmt: too many redirects downloading " + stripQuery(uri));
+    }
+
+    /** Whether a request to {@code uri} may carry the token meant for {@code tokenHost}: only that host, over TLS. */
+    static boolean takesToken(URI uri, String tokenHost) {
+        return "https".equals(uri.getScheme()) && tokenHost.equals(uri.getHost());
     }
 
     // Signed storage URLs carry credentials in the query string; keep them out of logs.

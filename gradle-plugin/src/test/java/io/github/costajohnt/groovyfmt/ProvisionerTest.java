@@ -2,15 +2,23 @@ package io.github.costajohnt.groovyfmt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.List;
+import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -128,6 +136,62 @@ class ProvisionerTest {
         assertFalse(Files.exists(tmp.resolve("groovyfmt-v1.0.0-t")), "nothing else written");
         assertTrue(assertThrows(GradleException.class, () -> Provisioner.extractZip(zip, "groovyfmt-v1.0.0-t/other.exe", tmp.resolve("o")))
                 .getMessage().contains("has no groovyfmt-v1.0.0-t/other.exe"));
+    }
+
+    @Test
+    void takesItsOwnVersionsChecksumsFromThePlugin() {
+        Properties embedded = new Properties();
+        assertNull(Provisioner.expectedSha256(embedded, "1.0.0", "t"), "a build with none");
+        embedded.setProperty("version", "1.0.0");
+        embedded.setProperty("t", "abc");
+        assertEquals("abc", Provisioner.expectedSha256(embedded, "1.0.0", "t"));
+        assertNull(Provisioner.expectedSha256(embedded, "0.9.0", "t"), "another version");
+        assertTrue(assertThrows(GradleException.class, () -> Provisioner.expectedSha256(embedded, "1.0.0", "u"))
+                .getMessage().contains("no checksum for u"));
+    }
+
+    @Test
+    void sendsTheTokenOnlyToItsHostOverTls() {
+        assertTrue(Provisioner.takesToken(URI.create("https://api.github.com/x"), "api.github.com"));
+        assertFalse(Provisioner.takesToken(URI.create("http://api.github.com/x"), "api.github.com"));
+        assertFalse(Provisioner.takesToken(URI.create("https://storage.example/x"), "api.github.com"));
+        assertFalse(Provisioner.takesToken(URI.create("https://api.github.com.example/x"), "api.github.com"));
+    }
+
+    @Test
+    void followsRedirectsAndReportsFailures() throws Exception {
+        List<String> authorized = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            if (exchange.getRequestHeaders().containsKey("Authorization")) {
+                authorized.add(exchange.getRequestURI().toString());
+            }
+            String path = exchange.getRequestURI().getPath();
+            byte[] body = path.equals("/file") ? "content".getBytes(StandardCharsets.UTF_8) : new byte[0];
+            int status = path.equals("/file") ? 200 : path.equals("/missing") ? 404 : 302;
+            if (status == 302) {
+                exchange.getResponseHeaders().add("Location", path.equals("/moved") ? "/file?signature=secret" : "/loop");
+            }
+            exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://" + server.getAddress().getAddress().getHostAddress() + ":" + server.getAddress().getPort());
+            Path dest = tmp.resolve("download");
+            Provisioner.fetch(base.resolve("/moved"), "token", "text/plain", dest);
+            assertEquals("content", Files.readString(dest));
+            assertEquals(List.of(), authorized, "no token without TLS");
+
+            String missing = assertThrows(GradleException.class, () -> Provisioner.fetch(base.resolve("/missing?signature=secret"), null, null, dest)).getMessage();
+            assertTrue(missing.contains("/missing failed with HTTP 404"), missing);
+            assertFalse(missing.contains("secret"), missing);
+            assertTrue(assertThrows(GradleException.class, () -> Provisioner.fetch(base.resolve("/loop"), null, null, dest))
+                    .getMessage().contains("too many redirects"));
+        } finally {
+            server.stop(0);
+        }
     }
 
     /** A .zip of (name, content) pairs. */

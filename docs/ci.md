@@ -82,7 +82,7 @@ The Gradle plugin (`gradle-plugin/`) adds three tasks:
 | `groovyfmtLint` | `groovyfmt --lint` | yes |
 | `groovyfmtFormat` | `groovyfmt` (formats in place) | no |
 
-It downloads the release binary for the machine (Linux or macOS, x86_64 or arm64, or Windows x86_64) into `~/.gradle/groovyfmt/<version>/<target>/`, checks it against its `.sha256` before unpacking it, and reuses it after that. It needs Gradle 7.6 or later on Java 11 or later, and works with the configuration cache.
+It downloads the release binary for the machine (Linux or macOS, x86_64 or arm64, or Windows x86_64) into `~/.gradle/groovyfmt/<version>/<target>/`, checks its SHA-256 before unpacking it, and reuses it after that. For the plugin's own version, the default, the plugin carries the checksum (since 0.33.0); for another version it reads the release's `.sha256`. It needs Gradle 7.6 or later on Java 11 or later, and works with the configuration cache.
 
 ### Applying it
 

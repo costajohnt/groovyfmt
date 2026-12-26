@@ -1,5 +1,5 @@
-# One pull request a month per ecosystem, and security updates as they come. Not Gradle: the
-# JetBrains plugin pins every dependency's checksum in gradle/verification-metadata.xml, which
+# One pull request a month per ecosystem, and security updates as they come. Not Gradle: both
+# Gradle builds pin every dependency's checksum in gradle/verification-metadata.xml, which
 # Dependabot doesn't update.
 version: 2
 updates:
