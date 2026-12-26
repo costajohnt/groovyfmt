@@ -778,6 +778,27 @@ mod tests {
         }
     }
 
+    /// What follows a command's argument on its line, spaces or a comment, doesn't change how
+    /// the call goes on on the next line (#312); nor does `else` read as an argument.
+    #[test]
+    fn a_command_argument_reads_the_same_with_text_after_it_on_its_line() {
+        for (first, next) in [
+            ("x.url isSnapshot", "    ? 'a'\n    : 'b'\n"),
+            ("x.url y", "    .z()\n"),
+            ("x.url y", "z()\n"),
+            ("if (c) x.y else", "    z()\n"),
+        ] {
+            let shape = |after: &str| {
+                let tree = super::parse(&format!("{first}{after}\n{next}"));
+                assert!(!tree.root_node().has_error(), "{first}{after}");
+                tree.root_node().to_sexp().replace(" (line_comment)", "")
+            };
+            for after in [" ", "\t ", " // c", "// c"] {
+                assert_eq!(shape(after), shape(""), "{first}{after:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_file_past_the_step_limit_does_not_parse() {
         // each cast or lambda redoes the ones around it (#312)
