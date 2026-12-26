@@ -683,6 +683,8 @@ mod tests {
             "x /*\n",
             "(a /*",
             "f(/*",
+            // each operand read the rest of the line for an `else` after it (#312)
+            "if (x) o.f a - ",
         ] {
             let run = |n: usize| {
                 std::hint::black_box(super::parse(&line.repeat(n)));
