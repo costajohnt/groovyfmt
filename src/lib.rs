@@ -831,6 +831,29 @@ mod tests {
         }
     }
 
+    /// A `;` after a whole statement changes nothing: each of these lines could also have
+    /// been read together with the next one, or its `{ }` as a closure.
+    #[test]
+    fn a_statement_reads_the_same_with_a_semicolon_after_it() {
+        for (first, next) in [
+            ("if (a) return", "[1].each { b }"),
+            ("def x = (a)", "[k: x]"),
+            ("def x = (a)", "!x"),
+            ("p++", "Map<A, B> f(x) { x }"),
+            ("p++", "Map<A, B> r = [:]"),
+            ("if (k) {\n  F<A> f = a -> a.b()", "  b(f)\n}"),
+            ("def k() {\n  println x", "  (a)\n}"),
+        ] {
+            let shape = |end: &str| {
+                let src = format!("{first}{end}\n{next}\n");
+                let tree = super::parse(&src);
+                assert!(!tree.root_node().has_error(), "{src}");
+                tree.root_node().to_sexp()
+            };
+            assert_eq!(shape(""), shape(";"), "{first} | {next}");
+        }
+    }
+
     #[test]
     fn a_file_past_the_step_limit_does_not_parse() {
         // each cast or lambda redoes the ones around it (#312)

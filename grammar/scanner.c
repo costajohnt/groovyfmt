@@ -1439,6 +1439,11 @@ bool tree_sitter_groovy_external_scanner_scan(
                 // break is a gap (see paren_argument_continues).
                 int32_t n = gap == GAP_END ? lexer->lookahead : 0;
                 bool paren = valid_symbols[PAREN_COMMAND_START] && is_name_argument(word, len);
+                // `(a b` then `/ c`: the gap ends past the `/`
+                if (paren && gap == GAP_SLASH) {
+                    lexer->result_symbol = PAREN_COMMAND_START;
+                    return true;
+                }
                 if (paren && n != '?' && n != '*' && n != '.') {
                     // A miss has read past the operator, so only the name is left.
                     if (paren_argument_continues(lexer, true)) {
@@ -1605,8 +1610,25 @@ bool tree_sitter_groovy_external_scanner_scan(
                 lexer->result_symbol = NEW_CLOSURE_START;
                 return true;
             }
-            if (lexer->lookahead == '(') {
+            // `x = (a)` then `[1]`, `!b` or `~c`: two statements, not a cast.
+            if (lexer->lookahead == '(' || lexer->lookahead == '[' || lexer->lookahead == '~') {
                 lexer->mark_end(lexer);
+                lexer->result_symbol = LINE_BREAK;
+                return true;
+            }
+            if (lexer->lookahead == '!') {
+                lexer->mark_end(lexer);
+                advance(lexer);
+                // `!=`, `!in` and `!instanceof` go on from the line before
+                if (lexer->lookahead == '=') {
+                    return false;
+                }
+                char word[12];
+                unsigned len = read_word(lexer, word, sizeof(word));
+                if ((len == 2 && memcmp(word, "in", 2) == 0)
+                    || (len == 10 && memcmp(word, "instanceof", 10) == 0)) {
+                    return false;
+                }
                 lexer->result_symbol = LINE_BREAK;
                 return true;
             }
