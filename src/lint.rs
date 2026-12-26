@@ -163,6 +163,10 @@ pub fn run(
     Ok(vs)
 }
 
+/// The deepest tree linted. The rules look at the nodes around a node, which costs tree-sitter
+/// a walk from the root each time, so the time a file takes grows with its size times its depth.
+const MAX_DEPTH: usize = 5_000;
+
 /// Lint `src` as the file at `path`, whose name decides the Jenkinsfile and Gradle rules.
 pub fn lint_file(path: &Path, src: &str) -> Result<Vec<Violation>, &'static str> {
     lint_with(path, src, &Context::new(|_| None))
@@ -175,6 +179,16 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if tree.root_node().has_error() {
         return Err("parse error");
     }
+    let mut nodes = Vec::new();
+    let mut deepest = 0;
+    crate::preorder_depth(tree.root_node(), |n, depth| {
+        nodes.push(n);
+        deepest = deepest.max(depth);
+        true
+    });
+    if deepest > MAX_DEPTH {
+        return Err("nesting too deep to lint");
+    }
     let mut v = Vec::new();
     // this file's classes, for the Spock rules, read the first time a class needs them
     let local = std::cell::OnceCell::new();
@@ -182,11 +196,6 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     jenkins::check(path, src, tree.root_node(), &mut v);
     gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
-    let mut nodes = Vec::new();
-    crate::preorder(tree.root_node(), |n| {
-        nodes.push(n);
-        true
-    });
     // the nodes each of basic, unused and imports looks at, in preorder
     let table = kinds();
     let mut by_module: [Vec<Node>; 6] = Default::default();
@@ -229,11 +238,33 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
-    let chars = |line: usize, col: usize| {
-        lines
-            .get(line - 1)
-            .and_then(|l| l.get(..col - 1))
-            .map_or(col, |prefix| crate::chars_before(prefix, line - 1) + 1)
+    // Each counted on from the one before it on its line: from the line's start, a long line
+    // with many violations takes quadratic time.
+    let mut places: Vec<(usize, usize)> = v
+        .iter()
+        .flat_map(|x| [(x.line, x.col), (x.end_line, x.end_col)])
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let mut counted = Vec::with_capacity(places.len());
+    let mut last = (0, 0, 0); // a line, a byte offset in it, and the characters before that
+    for &(line, col) in &places {
+        let l = lines.get(line - 1).copied().unwrap_or("");
+        let Some(prefix) = l.get(..col - 1) else {
+            counted.push(col);
+            continue;
+        };
+        let n = match last {
+            (at, from, n) if at == line && from > 0 => n + prefix[from..].chars().count(),
+            _ => crate::chars_before(prefix, line - 1),
+        };
+        last = (line, col - 1, n);
+        counted.push(n + 1);
+    }
+    let chars = |line, col| {
+        places
+            .binary_search(&(line, col))
+            .map_or(col, |i| counted[i])
     };
     for x in &mut v {
         x.col = chars(x.line, x.col);
@@ -323,6 +354,24 @@ mod tests {
             .into_iter()
             .map(|v| (v.rule, v.line))
             .collect()
+    }
+
+    #[test]
+    fn a_long_line_of_violations_is_linted_in_linear_time() {
+        let run = |n: usize| {
+            let src = format!("m = ['\u{e9}': 1{}]\n", ", a: 1".repeat(n));
+            let v = lint(&src).unwrap();
+            // the last `a: 1`, 6 characters each after `m = ['\u{e9}': 1, a`
+            assert_eq!(v.last().map(|v| v.col), Some(14 + 6 * (n - 1)));
+        };
+        crate::scaling::assert_scales_up_to("violations on a line", run, 1_000, 256_000, 4, 8);
+    }
+
+    #[test]
+    fn nesting_too_deep_to_lint_is_refused() {
+        let nested = |n: usize| format!("x = {}1{}\n", "[".repeat(n), "]".repeat(n));
+        assert_eq!(lint(&nested(1_000)), Ok(vec![]));
+        assert_eq!(lint(&nested(6_000)), Err("nesting too deep to lint"));
     }
 
     #[test]

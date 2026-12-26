@@ -788,7 +788,7 @@ mod tests {
             assert_eq!(count("UnusedPrivateMethod"), n);
             assert_eq!(count("UnusedVariable"), 0);
         };
-        // n blocks deep: no deeper than four times what was measured to take minutes
-        crate::scaling::assert_scales_up_to("unused symbols", run, 1_000, 16_000, 4, 8);
+        // n blocks deep, within `lint::MAX_DEPTH`
+        crate::scaling::assert_scales_up_to("unused symbols", run, 300, 1_200, 4, 8);
     }
 }
