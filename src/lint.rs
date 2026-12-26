@@ -163,6 +163,10 @@ pub fn run(
     Ok(vs)
 }
 
+/// The deepest tree linted. The rules look at the nodes around a node, which costs tree-sitter
+/// a walk from the root each time, so the time a file takes grows with its size times its depth.
+const MAX_DEPTH: usize = 5_000;
+
 /// Lint `src` as the file at `path`, whose name decides the Jenkinsfile and Gradle rules.
 pub fn lint_file(path: &Path, src: &str) -> Result<Vec<Violation>, &'static str> {
     lint_with(path, src, &Context::new(|_| None))
@@ -175,6 +179,16 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if tree.root_node().has_error() {
         return Err("parse error");
     }
+    let mut nodes = Vec::new();
+    let mut deepest = 0;
+    crate::preorder_depth(tree.root_node(), |n, depth| {
+        nodes.push(n);
+        deepest = deepest.max(depth);
+        true
+    });
+    if deepest > MAX_DEPTH {
+        return Err("nesting too deep to lint");
+    }
     let mut v = Vec::new();
     // this file's classes, for the Spock rules, read the first time a class needs them
     let local = std::cell::OnceCell::new();
@@ -182,11 +196,6 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     jenkins::check(path, src, tree.root_node(), &mut v);
     gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
-    let mut nodes = Vec::new();
-    crate::preorder(tree.root_node(), |n| {
-        nodes.push(n);
-        true
-    });
     // the nodes each of basic, unused and imports looks at, in preorder
     let table = kinds();
     let mut by_module: [Vec<Node>; 6] = Default::default();
@@ -323,6 +332,13 @@ mod tests {
             .into_iter()
             .map(|v| (v.rule, v.line))
             .collect()
+    }
+
+    #[test]
+    fn nesting_too_deep_to_lint_is_refused() {
+        let nested = |n: usize| format!("x = {}1{}\n", "[".repeat(n), "]".repeat(n));
+        assert_eq!(lint(&nested(1_000)), Ok(vec![]));
+        assert_eq!(lint(&nested(6_000)), Err("nesting too deep to lint"));
     }
 
     #[test]

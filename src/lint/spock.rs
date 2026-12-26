@@ -1023,8 +1023,8 @@ mod tests {
             rules(body),
             vec![("SpockDataTableColumns", 8), ("SpockDataTableColumns", 9)]
         );
-        // a row 50,000 cells wide is a `|` tree that deep: counted without a stack overflow
-        let row = vec!["a"; 50_000].join(" | ");
+        // a row 4,000 cells wide is a `|` tree that deep: counted without a stack overflow
+        let row = vec!["a"; 4_000].join(" | ");
         assert_eq!(
             rules(&format!("expect:\nx\nwhere:\n{row}\n{row} | b")),
             vec![("SpockDataTableColumns", 7)]

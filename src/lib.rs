@@ -76,22 +76,107 @@ pub fn parse(src: &str) -> Tree {
     } else {
         std::borrow::Cow::Borrowed(src)
     };
-    PARSER.with_borrow_mut(|p| p.parse(&*src, None).expect("parse cancelled"))
+    PARSER.with_borrow_mut(|p| {
+        parse_within(p, &src, STEPS + STEPS_PER_BYTE * src.len()).unwrap_or_else(|| {
+            // A tree that is one ERROR over the first character, so that callers treat the
+            // file as any other that doesn't parse and no range splits a character. U+0001
+            // starts no token, so the message quotes the file's own first character.
+            let first = src.chars().next().map_or(1, char::len_utf8);
+            p.parse("\u{1}".repeat(first), None)
+                .expect("no limit was set")
+        })
+    })
+}
+
+/// The parser steps a file may take: `STEPS`, and `STEPS_PER_BYTE` more for each of its bytes.
+/// Where two readings of the code stay open, the parser can redo work that grows with the
+/// nesting, so chained casts or lambdas (`(a) -> (a) -> ...`) took quadratic time: hours for a
+/// 1 MB file (#312). Of 55,000 real files none needs over 2.4 steps per byte. Steps are counted
+/// and not timed, so that a file parses, or doesn't, the same way on every machine.
+const STEPS: usize = 1_000_000;
+const STEPS_PER_BYTE: usize = 20;
+
+/// `src` parsed in at most `limit` steps, or None.
+fn parse_within(p: &mut Parser, src: &str, limit: usize) -> Option<Tree> {
+    // tree-sitter calls back once per 100 steps (OP_COUNT_PER_PARSER_CALLBACK_CHECK)
+    let mut left = limit / 100;
+    let mut count = |_: &tree_sitter::ParseState| {
+        if left == 0 {
+            return std::ops::ControlFlow::Break(());
+        }
+        left -= 1;
+        std::ops::ControlFlow::Continue(())
+    };
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut count);
+    let bytes = src.as_bytes();
+    let tree = p.parse_with_options(
+        &mut |i, _| bytes.get(i..).unwrap_or_default(),
+        None,
+        Some(options),
+    );
+    if tree.is_none() {
+        // else the next parse would resume this one
+        p.reset();
+    }
+    tree
 }
 
 /// Visit every node in document order. Iterative, so deeply nested input can't overflow the
 /// stack; `f` returns false to skip a node's children.
 pub fn preorder<'a>(root: Node<'a>, mut f: impl FnMut(Node<'a>) -> bool) {
+    preorder_depth(root, |n, _| f(n));
+}
+
+/// `preorder`, with each node's depth below `root`.
+pub fn preorder_depth<'a>(root: Node<'a>, mut f: impl FnMut(Node<'a>, usize) -> bool) {
     let mut c = root.walk();
+    let mut depth = 0;
     loop {
-        if f(c.node()) && c.goto_first_child() {
+        if f(c.node(), depth) && c.goto_first_child() {
+            depth += 1;
             continue;
         }
         while !c.goto_next_sibling() {
             if !c.goto_parent() {
                 return;
             }
+            depth -= 1;
         }
+    }
+}
+
+/// Looks up the node at each of a rising series of byte positions, with the nodes above it.
+/// `Node::descendant_for_byte_range` and `Node::parent` both start from the root every time,
+/// which is quadratic on deeply nested code.
+pub(crate) struct Locator<'a> {
+    cursor: tree_sitter::TreeCursor<'a>,
+    path: Vec<Node<'a>>,
+}
+
+impl<'a> Locator<'a> {
+    pub fn new(root: Node<'a>) -> Self {
+        Locator {
+            cursor: root.walk(),
+            path: vec![root],
+        }
+    }
+
+    /// The nodes holding the byte at `i`, the smallest first. `i` is never less than in the
+    /// call before.
+    pub fn at(&mut self, i: usize) -> impl Iterator<Item = Node<'a>> + '_ {
+        while self.path.len() > 1 && self.path.last().is_some_and(|n| n.end_byte() <= i) {
+            self.path.pop();
+            self.cursor.goto_parent();
+        }
+        while self.cursor.goto_first_child_for_byte(i).is_some() {
+            let n = self.cursor.node();
+            if n.start_byte() > i {
+                self.cursor.goto_parent();
+                break;
+            }
+            self.path.push(n);
+        }
+        self.path.iter().rev().copied()
     }
 }
 
@@ -690,6 +775,45 @@ mod tests {
                 std::hint::black_box(super::parse(&line.repeat(n)));
             };
             crate::scaling::assert_scales_up_to(&format!("{line:?}"), run, 2_000, 256_000, 4, 8);
+        }
+    }
+
+    #[test]
+    fn a_file_past_the_step_limit_does_not_parse() {
+        // each cast or lambda redoes the ones around it (#312)
+        for link in ["(int) ", "(a) -> "] {
+            assert!(
+                !super::parse(&format!("x = {}1\n", link.repeat(500)))
+                    .root_node()
+                    .has_error()
+            );
+            // starts with a character of several bytes, which the ERROR covers whole
+            let src = format!("\u{e9} = {}1\n", link.repeat(8_000));
+            let tree = super::parse(&src);
+            assert!(tree.root_node().has_error(), "{link}");
+            let (errors, total) = crate::syntax::check(&src);
+            assert_eq!(total, 1, "{link}");
+            assert_eq!(errors[0].message, "unexpected `\u{e9}` at the top level");
+            assert!(crate::lint::lint(&src).is_err(), "{link}");
+        }
+        // and the parser starts afresh on the next file
+        assert!(!super::parse("x = 1\n").root_node().has_error());
+    }
+
+    #[test]
+    fn locator_finds_what_a_lookup_from_the_root_finds() {
+        let src =
+            "class A {\n  def f(x) { return [a: \"${x ? 1 : 'b\\n'}\", b: { y -> y }] }\n}\n// c\n";
+        let tree = super::parse(src);
+        let root = tree.root_node();
+        let mut l = super::Locator::new(root);
+        for i in 0..src.len() {
+            let mut up = root.descendant_for_byte_range(i, i + 1);
+            for n in l.at(i) {
+                assert_eq!(Some(n), up, "at {i}");
+                up = n.parent();
+            }
+            assert_eq!(up, None, "at {i}");
         }
     }
 

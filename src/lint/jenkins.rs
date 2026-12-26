@@ -1388,8 +1388,8 @@ mod tests {
             "def call(body) {{\n def config = [:]\n body.resolveStrategy = Closure.DELEGATE_FIRST\n body.delegate = config\n body()\n{VALID}}}\n"
         );
         assert_eq!(jenkins("vars/build.groovy", &valid), vec![]);
-        // nested `if`s: checked 3 deep, not 5,000 deep, and no stack overflow
-        for (n, found) in [(3, 2), (5_000, 0)] {
+        // nested `if`s: checked 3 deep, not 300 deep, and no stack overflow
+        for (n, found) in [(3, 2), (300, 0)] {
             let src = format!(
                 "def call(c) {{\n{}{bad}{}\n}}\n",
                 "if (c) { ".repeat(n),
@@ -1750,14 +1750,14 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_checked_to_a_limit_without_overflowing() {
-        // a mistake n blocks down: found at 3, not checked at 5,000, and no stack overflow
+        // a mistake n blocks down: found at 3, not checked at 300, and no stack overflow
         let nest = |open: &str, inner: &str, close: &str, n| {
             format!("{}{inner}{}", open.repeat(n), close.repeat(n))
         };
         let stage = |body: &str| {
             format!("pipeline {{\n agent any\n stages {{\n  stage('a') {{ {body} }}\n }}\n}}\n")
         };
-        for (n, found) in [(3, true), (5_000, false)] {
+        for (n, found) in [(3, true), (300, false)] {
             for (src, rule) in [
                 (
                     in_steps(&nest("dir('x') { ", "def y = 1", " }", n)),
