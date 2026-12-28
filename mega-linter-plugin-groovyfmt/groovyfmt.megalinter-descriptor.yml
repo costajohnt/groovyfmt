@@ -1,0 +1,105 @@
+# MegaLinter plugin: https://github.com/costajohnt/groovyfmt/blob/main/mega-linter-plugin-groovyfmt/README.md
+descriptor_id: GROOVY
+descriptor_type: language
+descriptor_flavors:
+  - all_flavors
+file_extensions:
+  - ".groovy"
+  - ".gvy"
+  - ".gradle"
+file_names_regex:
+  - "Jenkinsfile"
+install:
+  dockerfile:
+    - |-
+        RUN set -eu; v=0.32.1; arch="$(uname -m)"; \
+            case "$arch" in \
+              x86_64) sum=702eedde87e23f88665973b062ec15d35acb8e39be3c76b56664a9e06eff7c89 ;; \
+              aarch64) sum=6f54994d8e3f91189484233b1f8fe063181a24c7471035331cbb383c5de05793 ;; \
+              *) echo "groovyfmt has no Linux binary for $arch"; exit 1 ;; \
+            esac; \
+            n="groovyfmt-v$v-$arch-unknown-linux-musl"; t="$(mktemp -d)"; \
+            curl -fsSL --retry 3 -o "$t/g.tar.gz" "https://github.com/costajohnt/groovyfmt/releases/download/v$v/$n.tar.gz"; \
+            echo "$sum  $t/g.tar.gz" | sha256sum -c -; \
+            tar -xzf "$t/g.tar.gz" -C "$t"; \
+            install -m 755 "$t/$n/groovyfmt" /usr/local/bin/groovyfmt; \
+            rm -rf "$t"
+linters:
+  - linter_name: groovyfmt
+    linter_text: |-
+      **groovyfmt --lint** finds likely mistakes in Groovy code, Gradle build scripts and Jenkinsfiles, without a JVM. `APPLY_FIXES` applies the fixes of its fixable rules.
+
+      A file it can't parse is skipped and does not fail the run. Nextflow files (`.nf`) are not supported.
+    linter_url: &url https://github.com/costajohnt/groovyfmt
+    linter_repo: *url
+    linter_rules_url: https://github.com/costajohnt/groovyfmt/blob/main/docs/lint.md#rules
+    linter_rules_configuration_url: &config https://github.com/costajohnt/groovyfmt/blob/main/docs/configuration.md
+    linter_rules_inline_disable_url: https://github.com/costajohnt/groovyfmt/blob/main/docs/lint.md#suppressing-reports
+    linter_rules_ignore_config_url: &ignore https://github.com/costajohnt/groovyfmt/blob/main/docs/configuration.md#exclude
+    linter_spdx_license: &license MIT
+    linter_speed: 5
+    # config_file_name is unset: MegaLinter would pass that file with --config, which turns
+    # off groovyfmt's own lookup of the nearest .groovyfmt.toml.
+    cli_lint_mode: list_of_files
+    supported_cli_lint_modes: &modes
+      - file
+      - list_of_files
+    cli_lint_extra_args:
+      - "--lint"
+    cli_lint_fix_arg_name: "--fix"
+    cli_lint_errors_count: regex_count
+    cli_lint_errors_regex: '(?m)^.+?:\d+:\d+: [A-Z][A-Za-z0-9]+: '
+    can_output_sarif: true
+    cli_sarif_args:
+      - "--output-format"
+      - "sarif"
+    examples:
+      - "groovyfmt --lint Jenkinsfile build.gradle"
+      - "groovyfmt --lint --fix Jenkinsfile build.gradle"
+    native_install: &native
+      method: npm
+      packages:
+        - groovyfmt@0.32.1
+      requires:
+        - runtime: node
+      platforms:
+        - linux/amd64
+        - linux/arm64
+        - darwin/amd64
+        - darwin/arm64
+        - windows/amd64
+    ide: &ide
+      vscode:
+        - name: groovyfmt
+          url: https://marketplace.visualstudio.com/items?itemName=groovyfmt.groovyfmt
+  - linter_name: groovyfmt
+    name: GROOVY_GROOVYFMT_FORMAT
+    is_formatter: true
+    linter_text: |-
+      **groovyfmt** formats Groovy code, Gradle build scripts and Jenkinsfiles. By default it changes only whitespace. `APPLY_FIXES` rewrites the files; otherwise it shows the changes as a diff.
+
+      A file it can't parse is left alone and does not fail the run. Nextflow files (`.nf`) are not supported.
+    linter_url: *url
+    linter_repo: *url
+    linter_rules_url: https://github.com/costajohnt/groovyfmt/blob/main/docs/formatting.md
+    linter_rules_configuration_url: *config
+    linter_rules_ignore_config_url: *ignore
+    linter_spdx_license: *license
+    linter_speed: 5
+    cli_lint_mode: list_of_files
+    supported_cli_lint_modes: *modes
+    cli_lint_extra_args:
+      - "--check"
+      - "--diff"
+    cli_lint_fix_remove_args:
+      - "--check"
+      - "--diff"
+    cli_lint_errors_count: regex_count
+    cli_lint_errors_regex: '(?m)^--- a/'
+    can_output_sarif: true
+    sarif_unified_diff: true
+    examples:
+      - "groovyfmt --check --diff Jenkinsfile build.gradle"
+      - "groovyfmt Jenkinsfile build.gradle"
+    native_install: *native
+    ide: *ide

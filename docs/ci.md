@@ -40,6 +40,10 @@ On a Windows runner the action's steps run in bash (Git Bash, which GitHub's Win
 
 `--output-format sarif` uploads lint results to GitHub code scanning ([output formats](output-formats.md#sarif)).
 
+## MegaLinter
+
+The [MegaLinter plugin](../mega-linter-plugin-groovyfmt/README.md) runs the lint rules and the formatter inside [MegaLinter](https://megalinter.io).
+
 ## pre-commit
 
 ```yaml
