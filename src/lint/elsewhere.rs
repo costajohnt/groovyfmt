@@ -17,7 +17,7 @@
 use super::unused::{lcfirst, property_names};
 use super::{Stamp, Violation, stamp};
 use crate::config::{self, Config, Resolver};
-use crate::walk::{entries, governing, par_fold, par_map};
+use crate::walk::{Found, descend, par_fold, par_map};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -257,22 +257,7 @@ impl Projects {
     /// The files of the project at `root` that a lint looks at, and whether there are too many.
     fn files_of(&self, root: &Path) -> Arc<OnceLock<(Vec<PathBuf>, bool)>> {
         let cell = cell(&self.files, root);
-        cell.get_or_init(|| {
-            let mut res = Resolver::new(self.fixed.clone(), None);
-            let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
-            if let Ok(cfg) = res.inside(root) {
-                walk(
-                    root,
-                    &cfg,
-                    &mut res,
-                    &mut files,
-                    &mut bytes,
-                    &mut capped,
-                    CAPS,
-                );
-            }
-            (files, capped)
-        });
+        cell.get_or_init(|| walk(root, &mut Resolver::new(self.fixed.clone(), None), CAPS));
         cell
     }
 
@@ -519,41 +504,39 @@ impl Index {
 }
 
 /// The Groovy files under `dir` as a directory walk takes them: never through a symlink,
-/// not in skipped or excluded directories, and only regular files. `cfg` governs `dir`,
-/// unless it has a config of its own.
+/// not in skipped or excluded directories, and only regular files; and whether there are more
+/// than either cap. A directory whose config can't be read isn't linted, and has none.
 fn walk(
     dir: &Path,
-    cfg: &Arc<Config>,
     res: &mut Resolver,
-    out: &mut Vec<PathBuf>,
-    bytes: &mut u64,
-    capped: &mut bool,
     (max_files, max_bytes): (usize, u64),
-) {
-    let Ok(entries) = entries(dir) else {
-        return;
-    };
-    let Ok(cfg) = governing(&entries, dir, cfg, res) else {
-        // a config that can't be read: nothing below it is linted either
-        return;
-    };
-    for (p, kind) in entries {
-        if *capped {
-            return;
+) -> (Vec<PathBuf>, bool) {
+    let mut found = Vec::new();
+    descend(dir, res, max_files, &mut |f, _| {
+        if let Found::File(f) = f {
+            found.push(f);
         }
-        if kind.is_dir() {
-            if !crate::is_skipped_dir(&p) && !cfg.excluded(&p) {
-                walk(&p, &cfg, res, out, bytes, capped, (max_files, max_bytes));
-            }
-        } else if kind.is_file() && crate::is_walked_file(&p) && !cfg.excluded(&p) {
-            let Ok(len) = std::fs::symlink_metadata(&p).map(|m| m.len()) else {
-                continue;
-            };
-            *bytes += len;
-            out.push(p);
-            *capped = out.len() > max_files || *bytes > max_bytes || len > crate::MAX_FILE_BYTES;
+        found.len() <= max_files
+    });
+    let sizes = par_map(&found, |f| {
+        std::fs::symlink_metadata(f)
+            .map(|m| m.len())
+            .map_err(|e| e.to_string())
+    });
+    let (mut files, mut bytes) = (Vec::new(), 0);
+    // a file that went away since is left out
+    for (f, len) in found
+        .into_iter()
+        .zip(sizes)
+        .filter_map(|(f, len)| Some((f, len.ok()?)))
+    {
+        bytes += len;
+        files.push(f);
+        if files.len() > max_files || bytes > max_bytes || len > crate::MAX_FILE_BYTES {
+            return (files, true);
         }
     }
+    (files, false)
 }
 
 /// Calls `f` with each word of `src` outside comments and how it appears. In a string, an
@@ -663,17 +646,7 @@ mod tests {
             std::fs::write(root.join(f), "x = 1\n").unwrap();
         }
         let walked = |caps| {
-            let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
-            let mut res = Resolver::new(None, None);
-            walk(
-                &root,
-                &Arc::default(),
-                &mut res,
-                &mut files,
-                &mut bytes,
-                &mut capped,
-                caps,
-            );
+            let (files, capped) = walk(&root, &mut Resolver::new(None, None), caps);
             (files.len(), capped)
         };
         // 3 files of 6 bytes: at a cap is within it
