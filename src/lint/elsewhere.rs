@@ -176,7 +176,8 @@ fn cell<T>(cache: &PerRoot<T>, root: &Path) -> Arc<OnceLock<T>> {
         .clone()
 }
 
-type Words = HashMap<Box<str>, Vec<(u32, u8)>>;
+/// By bytes, so that no word has to be checked for valid UTF-8.
+type Words = HashMap<Box<[u8]>, Vec<(u32, u8)>>;
 
 /// The maps an index's words are split over, so that they can be merged on every core.
 const SHARDS: usize = 64;
@@ -403,9 +404,6 @@ impl Index {
             let src = std::fs::read(&files[i]).unwrap_or_default();
             scan(&src, |w, kind| {
                 let map = &mut words[shard(w)];
-                let Ok(w) = std::str::from_utf8(w) else {
-                    return;
-                };
                 match map.get_mut(w) {
                     Some(files) => match files.last_mut() {
                         Some((f, k)) if *f == at => *k |= kind,
@@ -458,7 +456,7 @@ impl Index {
     fn uses(&self, word: &str) -> &[(u32, u8)] {
         self.words
             .get(shard(word.as_bytes()))
-            .and_then(|words| words.get(word))
+            .and_then(|words| words.get(word.as_bytes()))
             .map_or(&[], Vec::as_slice)
     }
 

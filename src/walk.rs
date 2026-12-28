@@ -307,7 +307,15 @@ pub fn collect(
     // fails, its canonical path, which can't see hard links.
     let mut seen = std::collections::HashSet::new();
     let (paths, cfgs): (Vec<PathBuf>, Vec<_>) = files.into_iter().unzip();
-    let ids = par_map(&paths, |f| Ok(identity(f)));
+    // one file has nothing to be the same as
+    let ids = if paths.len() > 1 {
+        par_map(&paths, |f| Ok(identity(f)))
+    } else {
+        paths
+            .iter()
+            .map(|f| Ok(Identity::Path(f.clone())))
+            .collect()
+    };
     let (mut files, mut by_file) = (Vec::new(), Configs::new());
     for ((f, cfg), id) in paths.into_iter().zip(cfgs).zip(ids) {
         if seen.insert(id.unwrap_or_else(|_| Identity::Path(f.clone()))) {
