@@ -13,12 +13,13 @@ groovyfmt [OPTIONS] [PATH]...
 | `groovyfmt` | format files in place |
 | `groovyfmt --check` | list files that would be reformatted, exit 1 if any |
 | `groovyfmt --check --diff` | print a unified diff of what formatting would change, exit 1 if any |
-| `groovyfmt --lint` | report lint violations, exit 1 if any |
-| `groovyfmt --lint --fix` | fix what the [lint rules](lint.md#fixing) mark fixable (imports, semicolons, removed Gradle syntax and more), then report the rest |
+| `groovyfmt --lint` | report lint violations, exit 1 if any (or by [severity](lint.md#severity-and-the-exit-status)) |
+| `groovyfmt --lint --fix` | fix what the [lint rules](lint.md#fixing) mark fixable (imports, semicolons, removed Gradle syntax and more), then report the rest; `--fix=A,B` fixes only those rules, `--fix=-A,-B` all but those ([lint](lint.md#choosing-what-to-fix)) |
 | `groovyfmt --syntax` | only parse, and report each place groovyfmt could not parse, exit 1 if any |
 | `groovyfmt --stdin` | format stdin to stdout, for editors |
+| `groovyfmt --lint --stdin` | report the lint violations in stdin, in any output format ([editors](editors.md#linting-through-stdin)) |
 | `groovyfmt --lsp` | serve the Language Server Protocol on stdin and stdout ([editors](editors.md)) |
-| `groovyfmt --rules` | list lint rules and whether each is on |
+| `groovyfmt --rules` | list lint rules, whether each is on, and what in the config decides it ([lint](lint.md#presets)) |
 | `groovyfmt --explain <Rule>` | explain a lint rule: why it matters, an example, whether `--fix` fixes it, how to turn it off |
 | `groovyfmt --suggest-style` | suggest the indent settings that fit the code, writing nothing ([configuration](configuration.md#finding-the-settings-that-fit)) |
 | `groovyfmt --import-codenarc <file>...` | print the `[lint]` table that carries over a CodeNarc configuration, and what it can't carry over, writing nothing ([lint](lint.md#migrating-from-codenarc)) |
@@ -30,12 +31,13 @@ groovyfmt [OPTIONS] [PATH]...
 | `--config <file>` | use this config for every file ([configuration](configuration.md)) |
 | `--indent <n>` | override the indent of whichever config applies |
 | `--stdin-filepath <path>` | with `--stdin`, find the config as if formatting this path ([editors](editors.md#formatting-through-stdin)) |
-| `--output-format text\|github\|json\|sarif` | see [output formats](output-formats.md) |
+| `--output-format text\|github\|json\|sarif\|checkstyle\|gitlab\|html` | see [output formats](output-formats.md) |
 | `--strict` | list skipped files and exit 1 if there are any or no Groovy file was found, with `--check`, `--lint` or in place |
 | `--force` | read every file named on the command line as Groovy, whatever its name |
 | `--diff` | with `--check` or `--lint --fix`, print a diff and write nothing ([below](#diffs)) |
 | `--lines <start>-<end>` | change only these lines ([below](#formatting-some-lines)) |
 | `--changed-since <rev>` | only files that differ from a git revision ([below](#only-changed-files)) |
+| `--fail-on <level>` | with `--lint`, exit 1 only for violations of this severity or above: `error`, `warning`, `info` (the default) or `none` ([lint](lint.md#severity-and-the-exit-status)) |
 | `--baseline <file>`, `--write-baseline[=file]` | lint against a baseline ([lint](lint.md#baseline)) |
 | `-v`, `--verbose` | also list skipped files, where each failed to parse, and timing |
 | `-V`, `--version` | print the version |
@@ -46,7 +48,7 @@ groovyfmt [OPTIONS] [PATH]...
 | Status | Meaning |
 |---|---|
 | 0 | clean |
-| 1 | files need formatting, lint found something, a file doesn't parse (`--syntax`), or, with `--strict`, files were skipped or none were found |
+| 1 | files need formatting, lint found something at or above the fail level, a file doesn't parse (`--syntax`), or, with `--strict`, files were skipped or none were found |
 | 2 | an error: bad arguments, a bad config, an unreadable file, or `--stdin` input that can't be formatted |
 
 ## Which files

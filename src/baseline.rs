@@ -40,11 +40,12 @@ pub struct Baseline {
     files: HashMap<String, (HashMap<Key, usize>, usize)>,
 }
 
-/// FNV-1a, 64 bits: stable across runs, platforms and Rust versions, unlike std's hasher.
-fn fnv1a(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+/// FNV-1a, 64 bits, in hex: stable across runs, platforms and Rust versions, unlike std's hasher.
+pub fn hash(s: &str) -> String {
+    let h = s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    });
+    format!("{h:016x}")
 }
 
 /// The fingerprint of a line: its text with every whitespace run made one space, the ends
@@ -53,7 +54,7 @@ fn fnv1a(s: &str) -> u64 {
 pub fn fingerprint(line: &str) -> String {
     let collapsed: Vec<&str> = line.split_whitespace().collect();
     let text = collapsed.join(" ");
-    format!("{:016x}", fnv1a(text.trim_end_matches(';').trim_end()))
+    hash(text.trim_end_matches(';').trim_end())
 }
 
 /// A file's violations as (rule, fingerprint, index).
@@ -214,6 +215,17 @@ impl Baseline {
             }
         }
         (kept, baselined, in_file - baselined)
+    }
+
+    /// How many violations of `rule` on lines with fingerprint `fp` the baseline has for
+    /// `path`: the first that many are the ones `filter` holds back, so this is the index of
+    /// the first one it keeps.
+    pub fn count(&self, path: &str, rule: &str, fp: &str) -> usize {
+        self.files
+            .get(path)
+            .and_then(|(counts, _)| counts.get(&(rule.to_string(), fp.to_string())))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The paths with entries.

@@ -10,6 +10,7 @@
 //! sources by `scripts/codenarc-data.py`.
 
 use crate::codenarc_data::{CODENARC_VERSION, NPM_GROOVY_LINT_VERSION, PRESETS, RULES, RULESETS};
+use crate::lint::Severity;
 use crate::{display_path, printable, text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::collections::{HashMap, HashSet};
@@ -24,7 +25,7 @@ const MAX_XML_DEPTH: usize = 8;
 const MAX_REFS: usize = 8;
 /// For a whole import: ruleset references followed, distinct files read and bytes read.
 /// Each file is read and interpreted once (`Import::cache`), and every rule list holds each
-/// rule at most twice (on and off), so a reference repeated or fanned out costs little.
+/// rule at most once per state and severity, so a reference repeated or fanned out costs little.
 const MAX_REF_COUNT: usize = 100_000;
 const MAX_FILES: usize = 256;
 const MAX_TOTAL_BYTES: u64 = 16 << 20;
@@ -74,6 +75,8 @@ const SPACING: &str = "normalize_spacing = true";
 struct Inst {
     name: String,
     on: bool,
+    /// The severity its `priority` or npm-groovy-lint severity gives it, if the source sets one.
+    severity: Option<Severity>,
     /// Where it came from or was last switched, for `-v`.
     why: String,
 }
@@ -98,6 +101,34 @@ impl Val {
             _ => None,
         }
     }
+}
+
+/// npm-groovy-lint's setting for a rule: whether it is on, and the severity it names.
+fn setting(s: &str) -> (bool, Option<Severity>) {
+    match s {
+        "error" | "err" => (true, Some(Severity::Error)),
+        "warning" | "warn" => (true, Some(Severity::Warning)),
+        "info" | "audi" => (true, Some(Severity::Info)),
+        s => (s != "off", None),
+    }
+}
+
+/// The severity of CodeNarc's `priority`, which is 1 to 3, as npm-groovy-lint pairs them.
+/// Only for a rule groovyfmt has: on any other it stays a property.
+fn priority(rule: &str, prop: &str, val: &str) -> Option<Severity> {
+    if prop != "priority" || !ours(rule) {
+        return None;
+    }
+    match val {
+        "1" => Some(Severity::Error),
+        "2" => Some(Severity::Warning),
+        "3" => Some(Severity::Info),
+        _ => None,
+    }
+}
+
+fn ours(rule: &str) -> bool {
+    crate::lint::RULES.iter().any(|r| r.name == rule)
 }
 
 /// The settings a ruleset reference applies to its rules: CodeNarc applies the configs,
@@ -134,12 +165,13 @@ pub struct Import {
     fatal: Option<String>,
 }
 
-/// Adds `more` to `out`, keeping one instance per rule and state: whether a rule is on
-/// depends only on whether some instance of it is, so the rest add nothing.
+/// Adds `more` to `out`, keeping one instance per rule, state and severity: whether a rule
+/// is on depends only on whether some instance of it is, so the rest add nothing.
 fn merge(out: &mut Vec<Inst>, more: Vec<Inst>) {
-    let mut seen: HashSet<(String, bool)> = out.iter().map(|i| (i.name.clone(), i.on)).collect();
+    let key = |i: &Inst| (i.name.clone(), i.on, i.severity);
+    let mut seen: HashSet<_> = out.iter().map(key).collect();
     for i in more {
-        if seen.insert((i.name.clone(), i.on)) {
+        if seen.insert(key(&i)) {
             out.push(i);
         }
     }
@@ -355,6 +387,7 @@ impl Import {
                     .map(|&(n, on)| Inst {
                         name: n.into(),
                         on,
+                        severity: None,
                         why: if on {
                             format!("in {p}")
                         } else {
@@ -455,6 +488,10 @@ impl Import {
                         val.text()
                     )),
                 }
+            } else if let Some(s) = priority(&rule, &prop, &val.text()) {
+                for r in rules.iter_mut().filter(|r| r.name == rule) {
+                    r.severity = Some(s);
+                }
             } else {
                 self.add_prop((rule, prop, val.text()));
             }
@@ -530,6 +567,7 @@ impl Import {
                     let mut inst = Inst {
                         name: name.into(),
                         on: true,
+                        severity: None,
                         why: format!("named at {}", at(e)),
                     };
                     for p in &e.kids {
@@ -554,6 +592,10 @@ impl Import {
 
     /// A property set on a rule named on its own (not through a ruleset).
     fn rule_prop(&mut self, inst: &mut Inst, prop: &str, val: Val, at: &str) {
+        if let Some(s) = priority(&inst.name, prop, &val.text()) {
+            inst.severity = Some(s);
+            return;
+        }
         if prop != "enabled" {
             self.add_prop((inst.name.clone(), prop.into(), val.text()));
             return;
@@ -654,6 +696,7 @@ impl Import {
                     let mut inst = Inst {
                         name: name.into(),
                         on: true,
+                        severity: None,
                         why: format!("named at {}", at(n)),
                     };
                     for (prop, val, pn) in self.settings(file, src, &c) {
@@ -707,6 +750,7 @@ impl Import {
                 Some(c) if c.bare && known(&c.name) => extra.push(Inst {
                     name: c.name.clone(),
                     on: true,
+                    severity: None,
                     why: format!("named at {}", at(n)),
                 }),
                 Some(c) if !c.bare && known(&c.name) => {
@@ -808,8 +852,8 @@ impl Import {
                 self.note(file, 0, format!("{k}: not about rules, ignored"));
             }
         }
-        // rule -> (on, why), in the order npm-groovy-lint merges them
-        let mut rules: BTreeMap<String, (bool, String)> = BTreeMap::new();
+        // each rule once, in the order npm-groovy-lint merges them: a later one replaces it
+        let mut rules: BTreeMap<String, Inst> = BTreeMap::new();
         let ext: Vec<&str> = match v.get("extends") {
             crate::json::Value::Str(s) => vec![s.as_str()],
             e => e.arr().iter().filter_map(|x| x.str()).collect(),
@@ -836,43 +880,43 @@ impl Import {
                     continue;
                 }
                 use crate::json::Value::{Bool, Obj, Str};
-                let off = match val {
-                    Str(s) => s == "off",
-                    Obj(_) => {
-                        val.get("severity").str() == Some("off")
-                            || *val.get("disabled") == Bool(true)
-                            || *val.get("enabled") == Bool(false)
-                    }
-                    _ => false,
+                let (mut on, mut severity) = match val {
+                    Str(s) => setting(s),
+                    _ => setting(val.get("severity").str().unwrap_or("")),
                 };
                 if let Obj(m) = val {
+                    on &= *val.get("disabled") != Bool(true) && *val.get("enabled") != Bool(false);
                     for (p, pv) in m {
-                        if !matches!(p.as_str(), "enabled" | "disabled" | "severity") {
+                        // a priority of its own wins over the one the severity stands for
+                        if let Some(s) = priority(name, p, &json_text(pv)) {
+                            severity = Some(s);
+                        } else if !matches!(p.as_str(), "enabled" | "disabled" | "severity") {
                             self.add_prop((name.into(), p.clone(), json_text(pv)));
                         }
                     }
                 }
-                let why = if off {
-                    format!("disabled in {shown}")
-                } else {
+                let why = if on {
                     format!("named in {shown}")
+                } else {
+                    format!("disabled in {shown}")
                 };
-                rules.insert(name.into(), (!off, why));
+                let name = name.to_string();
+                rules.insert(
+                    name.clone(),
+                    Inst {
+                        name,
+                        on,
+                        severity,
+                        why,
+                    },
+                );
             }
         }
-        Ok(rules
-            .into_iter()
-            .map(|(name, (on, why))| Inst { name, on, why })
-            .collect())
+        Ok(rules.into_values().collect())
     }
 
     /// Merges npm-groovy-lint's preset `name` (and the ones it extends) into `rules`.
-    fn preset(
-        &mut self,
-        name: &str,
-        rules: &mut BTreeMap<String, (bool, String)>,
-        depth: usize,
-    ) -> bool {
+    fn preset(&mut self, name: &str, rules: &mut BTreeMap<String, Inst>, depth: usize) -> bool {
         let Some((_, ext, rs)) = PRESETS.iter().find(|(n, _, _)| *n == name) else {
             return false;
         };
@@ -881,13 +925,23 @@ impl Import {
                 self.preset(e, rules, depth + 1);
             }
         }
-        for &(r, on) in *rs {
+        for &(r, how) in *rs {
+            let (on, severity) = setting(how);
             let why = if on {
                 format!("in preset {name}")
             } else {
                 format!("off in preset {name}")
             };
-            rules.insert(r.into(), (on, why));
+            let name = r.to_string();
+            rules.insert(
+                name.clone(),
+                Inst {
+                    name,
+                    on,
+                    severity,
+                    why,
+                },
+            );
         }
         true
     }
@@ -928,6 +982,14 @@ impl Import {
                 ));
                 continue;
             }
+            if let Some(s) = priority(rule, prop, val)
+                && self.insts.iter().any(|r| r.name == rule)
+            {
+                for r in self.insts.iter_mut().filter(|r| r.name == rule) {
+                    r.severity = Some(s);
+                }
+                continue;
+            }
             if prop != "enabled" {
                 self.add_prop((rule.into(), prop.into(), val.into()));
                 continue;
@@ -950,6 +1012,7 @@ impl Import {
                 self.insts.push(Inst {
                     name: rule.into(),
                     on,
+                    severity: None,
                     why,
                 });
             }
@@ -965,11 +1028,21 @@ impl Import {
         m
     }
 
+    /// The severity the source gives `rule`, the highest when instances of it differ (each
+    /// reports the same places); a warning, as `true` is, for an instance without one.
+    fn severity(&self, rule: &str) -> Severity {
+        self.insts
+            .iter()
+            .filter(|i| i.on && i.name == rule)
+            .map(|i| i.severity.unwrap_or(Severity::Warning))
+            .max()
+            .unwrap_or(Severity::Warning)
+    }
+
     /// The `.groovyfmt.toml` text: suggested formatter settings, the `[lint]` table, and
     /// the report of what isn't carried over, as comments.
     pub fn toml(&self) -> String {
         let states = self.states();
-        let ours = |n: &str| crate::lint::RULES.iter().any(|r| r.name == n);
         let on: Vec<&str> = states
             .iter()
             .filter(|(_, on)| **on)
@@ -1014,7 +1087,12 @@ impl Import {
         o += "\n[lint]\n";
         for r in crate::lint::RULES {
             if let Some(&on) = states.get(r.name) {
-                o += &format!("{} = {on}\n", r.name);
+                o += &match self.severity(r.name) {
+                    s if on && s != Severity::Warning => {
+                        format!("{} = \"{}\"\n", r.name, s.name())
+                    }
+                    _ => format!("{} = {on}\n", r.name),
+                };
             } else if self.defines_set && known(r.name) {
                 o += &format!("{} = false\n", r.name);
             }
@@ -1064,8 +1142,12 @@ impl Import {
             o += &format!("ruleset {r}\n");
         }
         for i in &self.insts {
+            let severity = i
+                .severity
+                .filter(|_| i.on)
+                .map_or(String::new(), |s| format!(" ({})", s.name()));
             o += &format!(
-                "rule {} {}: {}\n",
+                "rule {} {}{severity}: {}\n",
                 i.name,
                 if i.on { "on" } else { "off" },
                 i.why
@@ -1609,10 +1691,11 @@ mod tests {
         assert!(!s["UnnecessaryGroovyImport"]);
         assert!(s["UnnecessaryGString"]);
         let t = im.toml();
-        assert!(t.contains("\nDeadCode = true\n"), "{t}");
+        // CodeNarc's priority 1 is an error, and isn't a property that was dropped
+        assert!(t.contains("\nDeadCode = \"error\"\n"), "{t}");
+        assert!(!t.contains("DeadCode.priority"), "{t}");
         assert!(t.contains("\nUnnecessaryGroovyImport = false\n"), "{t}");
         assert!(t.contains("\nEmptyCatchBlock = false\n"), "{t}");
-        assert!(t.contains("DeadCode.priority = 1"), "{t}");
         assert!(t.contains("com.example.MyRule\">: a custom rule"), "{t}");
         // basic's rules groovyfmt lacks
         assert!(t.contains("ExplicitGarbageCollection"), "{t}");
@@ -1794,6 +1877,10 @@ mod tests {
         assert!(!s["UnusedImport"]);
         assert!(s["UnnecessaryGString"]);
         assert!(s["EmptyIfStatement"], "from recommended");
+        assert!(
+            t.contains("\nUnnecessaryGString = true\n"),
+            "a warning: {t}"
+        );
         assert!(t.contains("# indent = 2"), "{t}");
         assert!(t.contains("rules.NoSuch: not a CodeNarc"), "{t}");
         assert!(t.contains("env: not about rules"), "{t}");
@@ -1805,6 +1892,64 @@ mod tests {
         let (s, _) = states(&[f]);
         assert!(!s["VariableName"]);
         assert!(s["DeadCode"]);
+    }
+
+    #[test]
+    fn severities_and_priorities_are_carried_over() {
+        let d = Dir::new("sev");
+        let lint = |name: &str, text: &str| {
+            let im = import(&[d.write(name, text)]).unwrap();
+            (im.toml(), im.details())
+        };
+        // the preset's severity, a severity alone or as a property, and priority over severity
+        let (t, v) = lint(
+            "a/.groovylintrc.json",
+            r#"{"extends": "recommended", "rules": {"UnusedImport": "error", "EmptyClass": "info",
+                "EmptyIfStatement": {"severity": "error"}, "EmptyElseBlock": {"severity": "error", "priority": 3},
+                "EmptyTryBlock": {"severity": "error", "enabled": false}, "DuplicateImport": "warning"}}"#,
+        );
+        for want in [
+            "DeadCode = \"error\"",
+            "UnusedImport = \"error\"",
+            "EmptyIfStatement = \"error\"",
+            "EmptyElseBlock = \"info\"",
+            "EmptyTryBlock = false",
+            "DuplicateImport = true",
+            "EmptyFinallyBlock = true",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        assert!(
+            v.contains("rule DeadCode on (error): in preset recommended"),
+            "{v}"
+        );
+        let cfg = crate::config::Config::parse(&t).unwrap();
+        assert_eq!(cfg.severity("UnusedImport"), Some(Severity::Error));
+        // a rule's own severity replaces the preset's, as npm-groovy-lint replaces the rule
+        let (t, _) = lint(
+            "b/.groovylintrc.json",
+            r#"{"extends": "recommended", "rules": {"DeadCode": {}}}"#,
+        );
+        assert!(t.contains("\nDeadCode = true\n"), "{t}");
+
+        // the DSL; two instances of a rule report the same places, so the higher counts
+        let (t, _) = lint(
+            "r.groovy",
+            "ruleset {\n    DeadCode(priority: 1)\n    EmptyIfStatement { priority = 3 }\n    EmptyElseBlock { priority = 2 }\n    EmptyTryBlock { priority = 4 }\n    ruleset('rulesets/imports.xml') { UnusedImport { priority = 3 } }\n    UnusedImport { priority = 1 }\n    EmptyFinallyBlock { priority = 3 }\n    EmptyFinallyBlock\n}\n",
+        );
+        for want in [
+            "DeadCode = \"error\"",
+            "EmptyIfStatement = \"info\"",
+            "EmptyElseBlock = true",
+            "EmptyTryBlock = true",
+            "UnusedImport = \"error\"",
+            "EmptyFinallyBlock = true",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        // a priority CodeNarc doesn't have is only reported
+        assert!(t.contains("EmptyTryBlock.priority = 4"), "{t}");
+        assert_eq!(t.matches(".priority").count(), 1, "{t}");
     }
 
     #[test]
@@ -1822,6 +1967,7 @@ mod tests {
         assert!(!s["DeadCode"]);
         assert!(!s.contains_key("UnusedImport"));
         let t = im.toml();
+        assert!(t.contains("\nEmptyCatchBlock = \"error\"\n"), "{t}");
         assert!(t.contains("UnusedImport isn't in the rulesets"), "{t}");
         assert!(
             t.contains("DuplicateMapKey.doNotApplyToFileNames = a,b"),

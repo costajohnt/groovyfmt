@@ -1,5 +1,5 @@
 # groovyfmt --import-codenarc gradle/codenarc/rulesets.groovy
-# (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.1 presets)
+# (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.3 presets)
 
 # The formatter covers some formatting rules the source enables with these settings:
 # normalize_spacing = true

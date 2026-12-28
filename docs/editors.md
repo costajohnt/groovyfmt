@@ -145,3 +145,17 @@ require("conform").setup({
   { "command": "groovyfmt --stdin", "languages": ["groovy"] }
 ]
 ```
+
+## Linting through stdin
+
+`groovyfmt --lint --stdin --stdin-filepath <path>` reports the violations in stdin, as `groovyfmt --lint <path>` would if the file held that text: with that path's config and baseline, in any [output format](output-formats.md), and with the same exit status. The file need not exist, and nothing is written.
+
+```console
+$ groovyfmt --lint --stdin --stdin-filepath app/build.gradle < buffer
+app/build.gradle:3:5: GradleJcenter: ...
+```
+
+- The path decides more than the config: the Gradle rules apply to `*.gradle`, and the Jenkins rules to a `Jenkinsfile`. Without `--stdin-filepath` the text is called `<stdin>`, takes the working directory's config, and gets no rule that goes by the file's name.
+- An excluded path reports nothing and exits 0.
+- Text that doesn't parse is skipped, as a file is: exit 0, or 1 with `--strict`, which also says where. `--output-format json` lists the places either way.
+- It only reports. `--fix` works on files; the language server offers fixes for a buffer.

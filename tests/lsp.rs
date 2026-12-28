@@ -1260,3 +1260,34 @@ fn a_baseline_rewritten_on_disk_is_read_again() {
     std::fs::rename(d.0.join("empty.json"), d.0.join("bl.json")).unwrap();
     assert_eq!(srv.open(&u, text).len(), 1);
 }
+
+#[test]
+fn diagnostics_have_the_config_severities() {
+    let d = Dir::new("severity");
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nUnusedImport = \"error\"\nUnnecessarySemicolon = \"info\"\nfail_on = \"none\"\n",
+    );
+    let text = "import a.Unused\ndef x = 1;\ntry { g() } catch (Exception e) {}\n";
+    let path = d.write("A.groovy", text);
+    let u = uri(&path);
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    assert_eq!(
+        summary(&srv.open(&u, text)),
+        [
+            s("UnusedImport", 1, 0, 0, 0, 15),
+            s("UnnecessarySemicolon", 3, 1, 9, 1, 10),
+            s("EmptyCatchBlock", 2, 2, 12, 2, 34),
+        ]
+    );
+    // the diagnostic a quick fix names is the one published
+    let actions = srv.result(
+        "textDocument/codeAction",
+        &format!("{{\"textDocument\":{{\"uri\":{}}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}},\"context\":{{\"diagnostics\":[],\"only\":[\"quickfix\"]}}}}", js(&u)),
+    );
+    assert_eq!(
+        summary(actions.arr()[0].get("diagnostics").arr()),
+        [s("UnusedImport", 1, 0, 0, 0, 15)]
+    );
+}

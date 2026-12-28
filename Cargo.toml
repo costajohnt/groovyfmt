@@ -18,6 +18,12 @@ toml = "1.2"
 # says where it comes from and how to update it.
 tree-sitter-language = "0.1.7"
 
+# musl's own malloc takes one lock for the whole process, so the static Linux binaries spent
+# most of their time waiting for it. `override` replaces the C malloc as well, which the
+# tree-sitter parser calls.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "3.7", default-features = false, features = ["override"] }
+
 [build-dependencies]
 cc = "1.2"
 

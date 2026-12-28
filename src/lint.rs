@@ -18,6 +18,69 @@ pub struct Rule {
     pub fixable: bool,
 }
 
+/// How serious a rule's violations are: `[lint] Rule = "error"`, and `warning` for `true` and
+/// for a rule the config doesn't name. Ordered, so a fail level is a comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// `--fail-on` and `[lint] fail_on`: violations of this severity or a higher one fail the run;
+/// with `None`, none do.
+pub type FailOn = Option<Severity>;
+
+impl Severity {
+    /// As the config, the text output and JSON name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Severity> {
+        [Severity::Info, Severity::Warning, Severity::Error]
+            .into_iter()
+            .find(|v| v.name() == s)
+    }
+
+    /// A fail level by name: a severity or `none`.
+    pub fn parse_fail_on(s: &str) -> Option<FailOn> {
+        match s {
+            "none" => Some(None),
+            s => Severity::parse(s).map(Some),
+        }
+    }
+
+    /// SARIF's `level`.
+    pub fn sarif(self) -> &'static str {
+        match self {
+            Severity::Info => "note",
+            s => s.name(),
+        }
+    }
+
+    /// GitHub's workflow command for an annotation.
+    pub fn github(self) -> &'static str {
+        match self {
+            Severity::Info => "notice",
+            s => s.name(),
+        }
+    }
+
+    /// The Language Server Protocol's DiagnosticSeverity.
+    pub fn lsp(self) -> u8 {
+        match self {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Info => 3,
+        }
+    }
+}
+
 /// Rules with `fixable: false` whose reports `--lint --fix` fixes only in some cases.
 pub const PARTLY_FIXABLE: &[&str] = &["GradleRemovedApi"];
 
@@ -37,6 +100,24 @@ const PARTS: &[&[Rule]] = &[
     spock::RULES,
     basic::LATE_RULES,
 ];
+
+/// The presets `[lint] extends` takes. What each holds is worked out from the rule table
+/// (`in_preset`), never listed, so a new rule is in the right ones by its `default` and name.
+pub const PRESETS: &[&str] = &["recommended", "all", "gradle", "jenkins", "spock"];
+
+/// Whether `preset` turns `rule` on: `recommended` the rules on by default, `all` every
+/// rule, and the others every rule, on by default or not, whose name starts with theirs
+/// (`GradleJcenter`), as each rule about one of those tools does.
+pub fn in_preset(preset: &str, rule: &Rule) -> bool {
+    match preset {
+        "recommended" => rule.default,
+        "all" => true,
+        "gradle" => rule.name.starts_with("Gradle"),
+        "jenkins" => rule.name.starts_with("Jenkins"),
+        "spock" => rule.name.starts_with("Spock"),
+        _ => false,
+    }
+}
 
 const fn count(parts: &[&[Rule]]) -> usize {
     let (mut n, mut i) = (0, 0);
@@ -1060,6 +1141,24 @@ mod tests {
         for name in PARTLY_FIXABLE {
             let r = RULES.iter().find(|r| r.name == *name).expect(name);
             assert!(!r.fixable, "{name}");
+        }
+    }
+
+    #[test]
+    fn presets_follow_the_rules() {
+        let of = |p: &str| RULES.iter().filter(|r| in_preset(p, r)).count();
+        assert!(PRESETS.iter().all(|p| of(p) > 0), "each has an arm");
+        assert_eq!(of("all"), RULES.len());
+        assert_eq!(of("nope"), 0);
+        // the names the domain presets go by: each module's rules follow them
+        for (preset, module) in [
+            ("gradle", gradle::RULES),
+            ("jenkins", jenkins::RULES),
+            ("spock", spock::RULES),
+        ] {
+            for r in module {
+                assert!(in_preset(preset, r), "{} isn't in {preset}", r.name);
+            }
         }
     }
 

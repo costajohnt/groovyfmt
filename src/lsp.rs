@@ -352,6 +352,13 @@ type Reply = Result<String, (i32, String)>;
 /// A document's text after a fix, or why there is none.
 type Fixed = Result<String, &'static str>;
 
+/// The DiagnosticSeverity of `v`, a violation of a rule `cfg` enables.
+fn severity(cfg: &Config, v: &lint::Violation) -> u8 {
+    cfg.severity(v.rule)
+        .unwrap_or(lint::Severity::Warning)
+        .lsp()
+}
+
 impl Server {
     fn setup(&self, doc: &Doc) -> Setup {
         if doc.text.len() as u64 > MAX_FILE_BYTES {
@@ -433,7 +440,7 @@ impl Server {
                                 lines.offset(v.line, v.col),
                                 lines.offset(v.end_line, v.end_col),
                             );
-                            diag(s, e, 2, v.rule, &v.message)
+                            diag(s, e, severity(&cfg, v), v.rule, &v.message)
                         })
                         .collect()
                 }
@@ -582,8 +589,9 @@ impl Server {
                     lines.offset(v.end_line, v.end_col),
                 );
                 let diag = format!(
-                    ",\"diagnostics\":[{{\"range\":{},\"severity\":2,\"code\":{},\"source\":\"groovyfmt\",\"message\":{}}}],\"isPreferred\":true",
+                    ",\"diagnostics\":[{{\"range\":{},\"severity\":{},\"code\":{},\"source\":\"groovyfmt\",\"message\":{}}}],\"isPreferred\":true",
                     lines.range(s, e),
+                    severity(&cfg, v),
                     js(v.rule),
                     js(&v.message)
                 );

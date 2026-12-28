@@ -169,6 +169,9 @@ jobs:
               readelf -d "$bin" > dyn.txt || true
               cat dyn.txt
               if grep -q NEEDED dyn.txt; then exit 1; fi
+              # musl's malloc made these binaries several times slower than a glibc build.
+              MIMALLOC_VERBOSE=1 "$bin" --version 2>&1 | tee malloc.txt
+              grep -q mimalloc malloc.txt
               # No glibc: the binary must start on Alpine.
               docker run --rm -v "$PWD/$bin:/groovyfmt:ro" alpine:3 /groovyfmt --version ;;
             x86_64-apple-darwin) run='arch -x86_64' ;;

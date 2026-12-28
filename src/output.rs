@@ -1,6 +1,7 @@
-//! What the command line prints: report lines, `--diff` patches, the JSON and SARIF
-//! documents (through `report`), and fatal errors.
+//! What the command line prints: report lines, `--diff` patches, the documents of the other
+//! formats (through `report`), and fatal errors.
 
+use crate::lint::Severity;
 use crate::report::{self, Diagnostic, FileReport};
 use crate::syntax::{self, SyntaxError};
 use crate::{diff, display_path, lint, printable, unsafe_char};
@@ -8,14 +9,38 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 /// `--output-format`: report lines as text or as GitHub Actions workflow commands, or one
-/// JSON or SARIF document on stdout instead.
-#[derive(Clone, Copy, Default, PartialEq)]
+/// document on stdout instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum OutputFormat {
     #[default]
     Text,
     Github,
     Json,
     Sarif,
+    Checkstyle,
+    Gitlab,
+    Html,
+}
+
+impl OutputFormat {
+    pub const ALL: [(&str, OutputFormat); 7] = [
+        ("text", OutputFormat::Text),
+        ("github", OutputFormat::Github),
+        ("json", OutputFormat::Json),
+        ("sarif", OutputFormat::Sarif),
+        ("checkstyle", OutputFormat::Checkstyle),
+        ("gitlab", OutputFormat::Gitlab),
+        ("html", OutputFormat::Html),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|f| f.1 == self).map_or("", |f| f.0)
+    }
+
+    /// Whether it prints what tells a violation from the others, however lines move.
+    pub fn fingerprints(self) -> bool {
+        matches!(self, OutputFormat::Sarif | OutputFormat::Gitlab)
+    }
 }
 
 pub fn die(msg: impl std::fmt::Display) -> ! {
@@ -135,30 +160,39 @@ pub fn parse_diagnostics((errs, _): Diag) -> Vec<Diagnostic> {
     errs.into_iter()
         .map(|e| Diagnostic {
             rule: report::PARSE_RULE,
+            severity: Severity::Warning,
             message: e.message,
             line: e.line,
             col: e.col,
             end_line: e.end_line,
             end_col: e.end_col,
             fixable: false,
+            fingerprint: None,
         })
         .collect()
 }
 
-pub fn lint_diagnostic(v: lint::Violation) -> Diagnostic {
+/// `fingerprint`: the violation's baseline fingerprint and index, for a format that has them.
+pub fn lint_diagnostic(
+    v: lint::Violation,
+    severity: Severity,
+    fingerprint: Option<(String, usize)>,
+) -> Diagnostic {
     Diagnostic {
         rule: v.rule,
+        severity,
         message: v.message,
         line: v.line,
         col: v.col,
         end_line: v.end_line,
         end_col: v.end_col,
         fixable: v.fix.is_some(),
+        fingerprint,
     }
 }
 
 /// Where a run's results go. As text (or GitHub lines), each mode prints its own lines as it
-/// goes and the summary line here; with `--output-format json` or `sarif`, the files are
+/// goes and the summary line here; with any other `--output-format`, the files are
 /// collected and printed as one document on stdout instead, with no summary line (errors
 /// still go to stderr).
 pub struct Out {
@@ -240,7 +274,11 @@ impl Out {
     ) -> i32 {
         let (failed, skipped) = (self.failed, self.skipped);
         if skipped > 0 {
-            line += &format!(", {skipped} skipped (-v shows why)");
+            line += &format!(", {skipped} skipped");
+            // the page says why itself
+            if self.format != OutputFormat::Html {
+                line += " (-v shows why)";
+            }
         }
         if let Some(t) = since {
             line += &format!(" in {:.2}s", t.elapsed().as_secs_f64());
@@ -258,6 +296,9 @@ impl Out {
             OutputFormat::Text | OutputFormat::Github => return eprintln!("{line}"),
             OutputFormat::Json => report::json_with(&self.files, &self.extra),
             OutputFormat::Sarif => report::sarif(&self.files, env!("CARGO_PKG_VERSION")),
+            OutputFormat::Checkstyle => report::checkstyle(&self.files, env!("CARGO_PKG_VERSION")),
+            OutputFormat::Gitlab => report::gitlab(&self.files),
+            OutputFormat::Html => report::html(&self.files, line),
         };
         let _ = std::io::stdout().lock().write_all(doc.as_bytes());
     }

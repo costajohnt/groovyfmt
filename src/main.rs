@@ -4,7 +4,7 @@ use groovyfmt::fileio::{FORCE, read, read_as, write_atomic, write_new};
 use groovyfmt::fix::{self, Fix};
 use groovyfmt::format::{Outcome, Style, format, format_lines};
 use groovyfmt::git::git_changed;
-use groovyfmt::lint::{self, RULES};
+use groovyfmt::lint::{self, FailOn, RULES, Severity};
 use groovyfmt::output::{
     Diag, Out, OutputFormat, PARSE_ERROR, diag_if, die, lint_diagnostic, parse_diagnostics,
     patch_for, print_raw, report_syntax, say, shown, to_stderr,
@@ -20,6 +20,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+
+/// The static Linux binaries' allocator (see Cargo.toml).
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const HELP: &str = "\
 groovyfmt: formatter and linter for Groovy, Gradle build scripts, and Jenkinsfiles
@@ -41,14 +46,16 @@ above it; a nested config replaces its parent's, nothing is merged.
 Modes:
       (default)            Format files in place
       --check              List files that would be reformatted; exit 1 if any
-      --lint               Report lint violations; exit 1 if any
+      --lint               Report lint violations; exit 1 if any (see --fail-on)
       --syntax             Only parse: report each place groovyfmt could not parse;
                            exit 1 if any file has one
-      --stdin              Format stdin to stdout (for editors)
+      --stdin              Format stdin to stdout (for editors); with --lint, report the
+                           violations in stdin instead
       --stdin-filepath <PATH>
                            With --stdin: find the config as if formatting PATH (which
-                           need not exist), name it in messages, and if PATH is
-                           excluded, echo stdin unchanged
+                           need not exist), name it in messages, lint it as the kind of
+                           file PATH is, and if PATH is excluded, echo stdin unchanged
+                           (--lint: report nothing)
       --lsp                Serve the Language Server Protocol on stdin/stdout (for
                            editors and coding agents): formatting, diagnostics and
                            fixes, each file with its own config
@@ -67,9 +74,13 @@ Options:
                            (overrides the config file)
       --output-format <F>  text (default), github (GitHub Actions annotations), json
                            (--check, --lint, --syntax, in place: one JSON document on
-                           stdout, schema in docs/output-formats.md) or sarif (--lint,
-                           --syntax)
-      --rules              List lint rules and whether each is on, then exit
+                           stdout, schema in docs/output-formats.md), or for --lint and
+                           --syntax: sarif, checkstyle, gitlab (Code Quality) or html
+      --fail-on <LEVEL>    With --lint: exit 1 only for violations of this severity or
+                           above: error, warning, info (the default: any violation) or
+                           none (overrides the config's `fail_on`)
+      --rules              List lint rules and whether each is on, and in brackets what
+                           in the config decides it, then exit
       --explain <RULE>     Explain a lint rule: why it matters, an example, whether
                            --fix fixes it and how to turn it off
       --strict             List skipped files (unparseable, not UTF-8, too large) and
@@ -92,9 +103,10 @@ Options:
       --write-baseline[=FILE]
                            With --lint: record the current violations in FILE (default:
                            --baseline, the config's `baseline`, .groovyfmt-baseline.json)
-      --fix                With --lint: fix in place what docs/lint.md marks fixable
+      --fix[=RULE,...]     With --lint: fix in place what docs/lint.md marks fixable
                            (imports, semicolons, removed Gradle syntax and more; violations
-                           marked \"(fixable)\"), then report what remains
+                           marked \"(fixable)\"), then report what remains. With rules, fix
+                           only theirs; with a - before each (--fix=-A,-B), all but theirs
   -v, --verbose            Also report skipped files and directories, where each file
                            failed to parse, and timing
   -h, --help               Print help
@@ -111,12 +123,16 @@ struct Args {
     mode: Mode,
     paths: Vec<PathBuf>,
     config: Option<PathBuf>,
+    /// `--stdin`: `Mode::Stdin`, or `Mode::Lint` on stdin
+    stdin: bool,
     stdin_filepath: Option<PathBuf>,
     indent: Option<usize>,
     /// `--output-format`
     format: OutputFormat,
     /// `--lint --fix`
     fix: bool,
+    /// `--fix=A,B` (true: only these rules' fixes) or `--fix=-A,-B` (false: all but these)
+    fix_rules: Option<(bool, Vec<&'static str>)>,
     /// `--diff`: print patches instead of names (with `--check`) or writing (`--lint --fix`)
     diff: bool,
     /// `--lines`: only these lines (1-based, inclusive) change
@@ -127,6 +143,8 @@ struct Args {
     strict: bool,
     /// `--baseline`: the baseline for every file instead of the config's; empty for none
     baseline: Option<PathBuf>,
+    /// `--fail-on`, instead of each config's `fail_on`
+    fail_on: Option<FailOn>,
     /// `--write-baseline`, with the file it names if any
     write_baseline: Option<Option<PathBuf>>,
 }
@@ -234,7 +252,7 @@ fn parse_args() -> Args {
             "--check" => set_mode(&mut a, Mode::Check),
             "--lint" => set_mode(&mut a, Mode::Lint),
             "--syntax" => set_mode(&mut a, Mode::Syntax),
-            "--stdin" => set_mode(&mut a, Mode::Stdin),
+            "--stdin" => a.stdin = true,
             "--rules" => set_mode(&mut a, Mode::Rules),
             "--explain" => {
                 let rule = text("--explain", value("--explain"));
@@ -251,7 +269,13 @@ fn parse_args() -> Args {
                 a.strict = true;
                 config::STRICT.store(true, Ordering::Relaxed);
             }
-            "--fix" => a.fix = true,
+            // only `--fix=RULES`: a separate word is a path to fix
+            "--fix" => {
+                a.fix = true;
+                if let Some(v) = inline.take() {
+                    fix_rules(&text("--fix", v), &mut a.fix_rules);
+                }
+            }
             "--force" => FORCE.store(true, Ordering::Relaxed),
             "--diff" => a.diff = true,
             "--lines" => {
@@ -269,6 +293,14 @@ fn parse_args() -> Args {
             "--changed-since" => {
                 a.changed_since = Some(text("--changed-since", value("--changed-since")))
             }
+            "--fail-on" => {
+                let v = text("--fail-on", value("--fail-on"));
+                a.fail_on = Some(Severity::parse_fail_on(&v).unwrap_or_else(|| {
+                    die(format!(
+                        "unknown --fail-on `{v}` (error, warning, info or none)"
+                    ))
+                }));
+            }
             "--baseline" => a.baseline = Some(PathBuf::from(value("--baseline"))),
             // only `--write-baseline=FILE`: a separate word would read as a path to lint
             "--write-baseline" => a.write_baseline = Some(inline.take().map(PathBuf::from)),
@@ -283,15 +315,17 @@ fn parse_args() -> Args {
                         .unwrap_or_else(|| die("--indent must be 1 to 16")),
                 );
             }
-            "--output-format" => match text("--output-format", value("--output-format")).as_str() {
-                "text" => a.format = OutputFormat::Text,
-                "github" => a.format = OutputFormat::Github,
-                "json" => a.format = OutputFormat::Json,
-                "sarif" => a.format = OutputFormat::Sarif,
-                other => die(format!(
-                    "unknown --output-format `{other}` (text, github, json or sarif)"
-                )),
-            },
+            "--output-format" => {
+                let v = text("--output-format", value("--output-format"));
+                a.format = OutputFormat::ALL
+                    .iter()
+                    .find(|f| f.0 == v)
+                    .unwrap_or_else(|| {
+                        let known = OutputFormat::ALL.map(|f| f.0).join(", ");
+                        die(format!("unknown --output-format `{v}` (known: {known})"))
+                    })
+                    .1;
+            }
             f if f.starts_with('-') && f != "-" => {
                 die(format!("unknown option `{f}` (see --help)"))
             }
@@ -302,23 +336,43 @@ fn parse_args() -> Args {
             die(format!("{flag} doesn't take a value"));
         }
     }
-    if a.stdin_filepath.is_some() && a.mode != Mode::Stdin {
+    if a.stdin {
+        match a.mode {
+            Mode::Write => a.mode = Mode::Stdin,
+            Mode::Lint => {}
+            _ => die(
+                "--stdin formats, or with --lint reports; no other mode reads stdin (can't be combined)",
+            ),
+        }
+    }
+    if a.stdin && (a.fix || a.write_baseline.is_some() || a.changed_since.is_some()) {
+        die(
+            "--lint --stdin only reports: it can't be combined with --fix, --write-baseline or --changed-since",
+        );
+    }
+    if a.stdin_filepath.is_some() && !a.stdin {
         die("--stdin-filepath needs --stdin");
     }
-    if a.mode == Mode::Stdin && !a.paths.is_empty() {
+    if a.stdin && !a.paths.is_empty() {
         die("--stdin reads stdin and takes no paths (name the file with --stdin-filepath)");
     }
     match (a.format, &a.mode) {
         (OutputFormat::Json, Mode::Write | Mode::Check | Mode::Lint | Mode::Syntax)
-        | (OutputFormat::Sarif, Mode::Lint | Mode::Syntax)
+        | (_, Mode::Lint | Mode::Syntax)
         | (OutputFormat::Text | OutputFormat::Github, _) => {}
         (OutputFormat::Json, _) => {
             die("--output-format json works with --check, --lint, --syntax and formatting in place")
         }
-        (OutputFormat::Sarif, _) => die("--output-format sarif works with --lint and --syntax"),
+        (f, _) => die(format!(
+            "--output-format {} works with --lint and --syntax",
+            f.name()
+        )),
     }
     if a.fix && a.mode != Mode::Lint {
         die("--fix needs --lint");
+    }
+    if a.fail_on.is_some() && a.mode != Mode::Lint {
+        die("--fail-on needs --lint");
     }
     if (a.baseline.is_some() || a.write_baseline.is_some()) && a.mode != Mode::Lint {
         die("--baseline and --write-baseline need --lint");
@@ -361,10 +415,38 @@ fn parse_args() -> Args {
     if a.mode == Mode::ImportCodenarc && a.paths.is_empty() {
         die("--import-codenarc needs the CodeNarc configuration files to read");
     }
-    if a.paths.is_empty() && !matches!(a.mode, Mode::Stdin | Mode::Lsp) {
+    if a.paths.is_empty() && !a.stdin && a.mode != Mode::Lsp {
         a.paths.push(PathBuf::from("."));
     }
     a
+}
+
+/// Adds the rules of one `--fix=RULES` to `to`. A name that isn't a rule, or one to fix that
+/// has no fix, is an error: the run would otherwise fix less, or more, than was asked for.
+fn fix_rules(list: &str, to: &mut Option<(bool, Vec<&'static str>)>) {
+    for item in list.split(',').map(str::trim) {
+        let (only, name) = match item.strip_prefix('-') {
+            Some(name) => (false, name),
+            None => (true, item),
+        };
+        let Some(rule) = RULES.iter().find(|r| r.name == name) else {
+            let near = config::near(name, RULES.iter().map(|r| r.name));
+            die(format!(
+                "--fix: unknown rule `{name}` ({})",
+                near.map_or("--rules lists them".into(), |n| format!(
+                    "did you mean `{n}`?"
+                ))
+            ));
+        };
+        if only && !rule.fixable && !lint::PARTLY_FIXABLE.contains(&rule.name) {
+            die(format!("--fix: {name} has no automatic fix"));
+        }
+        let (mode, names) = to.get_or_insert((only, Vec::new()));
+        if *mode != only {
+            die("--fix takes rules to fix (A,B) or rules to leave (-A,-B), not both");
+        }
+        names.push(rule.name);
+    }
 }
 
 fn resolver(a: &Args) -> Resolver {
@@ -423,6 +505,7 @@ fn main() {
         Mode::Rules => rules(&one_config(&mut res, &a)),
         Mode::Explain(ref rule) => explain(rule, &one_config(&mut res, &a)),
         Mode::Stdin => stdin(&mut res, &a),
+        Mode::Lint if a.stdin => lint_stdin(&mut res, &a),
         // the --config file, read once; any other config is read afresh for each request
         Mode::Lsp => groovyfmt::lsp::run(
             a.config
@@ -478,13 +561,13 @@ fn main() {
                         &links,
                         &cfgs,
                         &a,
-                        false,
                         writing.as_deref(),
                         res.fixed(),
+                        None,
                     )
                 }
                 Mode::Syntax => syntax(&files, &a),
-                Mode::LintStats => lint_files(&files, &links, &cfgs, &a, true, None, res.fixed()),
+                Mode::LintStats => lint_files(&files, &links, &cfgs, &a, None, res.fixed(), None),
                 Mode::Stats => stats(&files, &cfgs),
                 Mode::SuggestStyle => suggest_style(&files, &cfgs),
                 Mode::Errors => errors(&files),
@@ -516,10 +599,10 @@ fn explain(name: &str, cfg: &Config) -> i32 {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let here = if cfg.rule_enabled(r.name) {
-        "on"
-    } else {
-        "off"
+    let here = match cfg.severity(r.name) {
+        Some(Severity::Warning) => "on".to_string(),
+        Some(s) => format!("on ({})", s.name()),
+        None => "off".to_string(),
     };
     let fix = if r.fixable {
         "`groovyfmt --lint --fix` fixes it."
@@ -559,12 +642,22 @@ fn import_codenarc(a: &Args) -> i32 {
 
 fn rules(cfg: &Config) -> i32 {
     for r in RULES {
-        let on = if cfg.rule_enabled(r.name) {
-            "on "
+        let severity = cfg.severity(r.name);
+        let on = if severity.is_some() { "on " } else { "off" };
+        // a severity other than the usual one, and where a state other than the default is
+        // from, go last, so the other columns stay put
+        let notes: Vec<String> = severity
+            .filter(|s| *s != Severity::Warning)
+            .map(|s| s.name().to_string())
+            .into_iter()
+            .chain(cfg.source(r.name))
+            .collect();
+        let notes = if notes.is_empty() {
+            String::new()
         } else {
-            "off"
+            format!(" [{}]", notes.join(", "))
         };
-        say(&format!("{on}  {:<22} {}", r.name, r.description));
+        say(&format!("{on}  {:<22} {}{notes}", r.name, r.description));
     }
     0
 }
@@ -583,11 +676,44 @@ fn one_config(res: &mut Resolver, a: &Args) -> Arc<Config> {
     cfg
 }
 
-fn stdin(res: &mut Resolver, a: &Args) -> i32 {
+fn read_stdin() -> Vec<u8> {
     let mut src = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut src) {
         die(format!("reading stdin: {e}"));
     }
+    src
+}
+
+/// `--lint --stdin`: stdin linted as the file at `--stdin-filepath` would be, through the
+/// same code and with the same output. Without a path it is `<stdin>` in the working
+/// directory, and rules that go by a file's name don't apply.
+fn lint_stdin(res: &mut Resolver, a: &Args) -> i32 {
+    let bytes = read_stdin();
+    let src = if bytes.len() as u64 > groovyfmt::MAX_FILE_BYTES {
+        Err("larger than 10 MB")
+    } else {
+        String::from_utf8(bytes).map_err(|_| "not valid UTF-8")
+    };
+    let given = a.stdin_filepath.as_deref();
+    let (mut files, mut cfgs) = (Vec::new(), Configs::new());
+    if !given.is_some_and(|p| res.excluded(p).unwrap_or_else(|e| die(e))) {
+        let path = given.unwrap_or(Path::new("<stdin>")).to_path_buf();
+        cfgs.insert(path.clone(), one_config(res, a));
+        files.push(path);
+    }
+    lint_files(
+        &files,
+        &HashMap::new(),
+        &cfgs,
+        a,
+        None,
+        res.fixed(),
+        Some(&src),
+    )
+}
+
+fn stdin(res: &mut Resolver, a: &Args) -> i32 {
+    let src = read_stdin();
     let path = a.stdin_filepath.as_deref();
     // excluded: hand the buffer back byte for byte, so editors and hooks see no change
     if path.is_some_and(|p| res.excluded(p).unwrap_or_else(|e| die(e))) {
@@ -712,6 +838,8 @@ struct Linted {
     stale: usize,
     /// `--write-baseline`: the file's baseline path and its violations' keys
     keys: Option<(String, baseline::Keys)>,
+    /// For a format that prints them, each violation's fingerprint and index in the file
+    prints: Vec<(String, usize)>,
 }
 
 /// The baseline file for a file governed by `cfg`: `--baseline` (`''` for none), else the
@@ -720,15 +848,17 @@ fn baseline_file(a: &Args, cfg: &Config) -> Option<PathBuf> {
     baseline::file_for(cfg, a.baseline.as_deref()).unwrap_or_else(|e| die(e))
 }
 
+/// `stdin`: the text of the one file in `files`, or why it is skipped, instead of reading it.
 fn lint_files(
     files: &[PathBuf],
     links: &HashMap<PathBuf, PathBuf>,
     cfgs: &Configs,
     a: &Args,
-    stats_only: bool,
     writing: Option<&Path>,
     fixed: Option<Config>,
+    stdin: Option<&Result<String, &'static str>>,
 ) -> i32 {
+    let stats_only = a.mode == Mode::LintStats;
     let t = Instant::now();
     // each project's other files, which may use a private member reported as unused
     let projects = lint::Projects::new(fixed);
@@ -770,12 +900,22 @@ fn lint_files(
     let results = par_map(files, |p| {
         // with --fix, as when formatting: a named link's target is read and rewritten
         let real = links.get(p).map_or(p, PathBuf::as_path);
-        let (src, id) = match read_as(real, p)? {
+        let read = match stdin {
+            Some(src) => src.clone().map(|s| (s, Default::default())),
+            None => read_as(real, p)?,
+        };
+        let (src, id) = match read {
             Ok(read) => read,
             Err(why) => return Ok(Err((why, Diag::default()))),
         };
         let cfg = &cfgs[p];
-        let violations = match lint::run(p, real, &src, cfg, &projects) {
+        // no name to go by when stdin has none
+        let name = if stdin.is_some() && a.stdin_filepath.is_none() {
+            Path::new("")
+        } else {
+            p
+        };
+        let violations = match lint::run(name, real, &src, cfg, &projects) {
             Ok(vs) => vs,
             Err(why) => return Ok(Err((why, diag_if(want_diag, &src)))),
         };
@@ -788,6 +928,7 @@ fn lint_files(
             held: 0,
             stale: 0,
             keys: None,
+            prints: Vec::new(),
         };
         let mut new_text: Option<String> = None;
         if a.fix {
@@ -795,6 +936,9 @@ fn lint_files(
             let base = bases.get(&p);
             let wanted = |v: &lint::Violation, text: &str| {
                 cfg.rule_enabled(v.rule)
+                    && a.fix_rules
+                        .as_ref()
+                        .is_none_or(|(only, names)| names.contains(&v.rule) == *only)
                     && !base.is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
             };
             let compile = cfg.gradle_compile_replacement.as_deref();
@@ -836,10 +980,25 @@ fn lint_files(
                 (r.violations, r.held, r.stale) = (kept, held, stale);
             }
         }
+        if a.format.fingerprints() {
+            // the index counts the ones the baseline holds, so adopting one changes none
+            let base = bases.get(&p);
+            let held = |rule: &str, fp: &str| base.map_or(0, |(b, rel)| b.count(rel, rule, fp));
+            r.prints = baseline::keys(text, &r.violations)
+                .into_iter()
+                .map(|(rule, fp, i)| {
+                    let i = i + held(&rule, &fp);
+                    (fp, i)
+                })
+                .collect();
+        }
         Ok(Ok(r))
     });
     let mut total = 0usize;
     let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_severity: BTreeMap<Severity, usize> = BTreeMap::new();
+    // violations that fail the run, and ones below the fail level
+    let (mut failing, mut below, mut level_set) = (0usize, 0usize, a.fail_on.is_some());
     let (mut fixed_files, mut fixed_by_rule) = (0usize, BTreeMap::<&str, usize>::new());
     let (mut held, mut stale) = (0usize, 0usize);
     // --write-baseline: the entries, and the files they cover
@@ -877,8 +1036,21 @@ fn lint_files(
                 }
                 let vs = r.violations;
                 total += vs.len();
+                let cfg = &cfgs[path];
+                let severity =
+                    |v: &lint::Violation| cfg.severity(v.rule).unwrap_or(Severity::Warning);
+                level_set |= cfg.fail_on.is_some();
+                let level = a.fail_on.or(cfg.fail_on).unwrap_or(Some(Severity::Info));
+                let fails = |v: &&lint::Violation| level.is_some_and(|l| severity(v) >= l);
+                let n = vs.iter().filter(fails).count();
+                (failing, below) = (failing + n, below + vs.len() - n);
+                if a.diff {
+                    // nothing was written, so the fixable violations are still there
+                    failing += r.fixed.iter().filter(fails).count();
+                }
                 for v in &vs {
                     *by_rule.entry(v.rule).or_default() += 1;
+                    *by_severity.entry(severity(v)).or_default() += 1;
                 }
                 if !out.text() {
                     let status = if r.fixed.is_empty() {
@@ -886,7 +1058,14 @@ fn lint_files(
                     } else {
                         "fixed"
                     };
-                    let diagnostics = vs.into_iter().map(lint_diagnostic).collect();
+                    let mut prints = r.prints.into_iter();
+                    let diagnostics = vs
+                        .into_iter()
+                        .map(|v| {
+                            let s = severity(&v);
+                            lint_diagnostic(v, s, prints.next())
+                        })
+                        .collect();
                     out.file(path, status, refused.as_deref(), diagnostics);
                     continue;
                 }
@@ -896,13 +1075,19 @@ fn lint_files(
                         continue;
                     }
                     let message = printable(&v.message);
+                    let severity = severity(&v);
                     say(&if a.format == OutputFormat::Github {
                         let at = Some((v.line, v.col));
-                        report::github("warning", &shown(path), at, Some(v.rule), &message)
+                        report::github(severity.github(), &shown(path), at, Some(v.rule), &message)
                     } else {
                         let fixable = if v.fix.is_some() { " (fixable)" } else { "" };
+                        // after the message, so whatever reads `path:line:col: Rule: ` still does
+                        let severity = match severity {
+                            Severity::Warning => String::new(),
+                            s => format!(" ({})", s.name()),
+                        };
                         format!(
-                            "{}:{}:{}: {}: {message}{fixable}",
+                            "{}:{}:{}: {}: {message}{severity}{fixable}",
                             shown(path),
                             v.line,
                             v.col,
@@ -956,6 +1141,15 @@ fn lint_files(
         let parts: Vec<_> = by_rule.iter().map(|(r, n)| format!("{r} {n}")).collect();
         summary += &format!(" ({})", parts.join(", "));
     }
+    // all warnings, as they are unless the config says otherwise, needs no saying
+    if by_severity.keys().any(|s| *s != Severity::Warning) {
+        for (s, n) in by_severity.iter().rev() {
+            summary += &format!(", {n} {}", s.name());
+        }
+    }
+    if below > 0 {
+        summary += &format!(", {below} below the fail level");
+    }
     if held > 0 {
         summary += &format!(", {held} in the baseline");
     }
@@ -965,15 +1159,11 @@ fn lint_files(
     if !bases.is_empty() {
         out.extra = vec![("baselined", held), ("stale_baseline_entries", stale)];
     }
-    // with --diff nothing was written, so the fixable violations are still there
-    let left = total
-        + if a.diff {
-            fixed_by_rule.values().sum()
-        } else {
-            0
-        };
+    if level_set {
+        out.extra.push(("below_fail_level", below));
+    }
     // with --strict, a stale baseline fails too, so it can only shrink
-    let found = left > 0 || (a.strict && stale > 0);
+    let found = failing > 0 || (a.strict && stale > 0);
     out.finish(
         summary,
         (a.verbose || stats_only).then_some(t),

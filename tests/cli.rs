@@ -878,9 +878,9 @@ fn sarif_output_for_lint_and_parse_errors() {
         s.starts_with(r#"{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"groovyfmt","#),
         "{s}"
     );
-    assert!(s.contains(r#"{"id":"UnusedImport","shortDescription":{"text":"import whose name (or alias) never appears in code or as a word in a comment"},"defaultConfiguration":{"level":"warning","enabled":true}}"#), "{s}");
+    assert!(s.contains(r#"{"id":"UnusedImport","shortDescription":{"text":"import whose name (or alias) never appears in code or as a word in a comment"},"fullDescription":{"text":"An import nothing uses is noise: it suggests a dependency the file doesn't have, and it can hide a rename or a deleted class that would otherwise show up."},"helpUri":"https://github.com/costajohnt/groovyfmt/blob/main/docs/lint.md#rules","defaultConfiguration":{"level":"warning","enabled":true}}"#), "{s}");
     assert!(s.contains(r#""columnKind":"unicodeCodePoints""#), "{s}");
-    assert!(s.contains(r#"{"ruleId":"UnusedImport","ruleIndex":0,"level":"warning","message":{"text":"The [a.b.Unused] import is never referenced"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"A.groovy"},"region":{"startLine":1,"startColumn":1,"endLine":1,"endColumn":18}}}]}"#), "{s}");
+    assert!(s.contains(r#"{"ruleId":"UnusedImport","ruleIndex":0,"level":"warning","message":{"text":"The [a.b.Unused] import is never referenced"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"A.groovy"},"region":{"startLine":1,"startColumn":1,"endLine":1,"endColumn":18}}}],"partialFingerprints":{"groovyfmtLine/v1":""#), "{s}");
     // ParseError comes after every rule in the table
     let parse = format!(
         r#"{{"ruleId":"ParseError","ruleIndex":{},"level":"warning","message":{{"text":"expected `}}` to close the `{{` on line 1"}},"locations":[{{"physicalLocation":{{"artifactLocation":{{"uri":"Broken.groovy"}},"region":{{"startLine":1,"startColumn":10,"endLine":1,"endColumn":10}}}}}}]}}"#,
@@ -4916,4 +4916,534 @@ fn stats_fails_when_it_reads_nothing() {
         "{}",
         stdout(&o)
     );
+}
+
+/// LINTED has an UnusedImport and an UnnecessarySemicolon.
+fn severity_dir(name: &str, lint: &str) -> Dir {
+    let d = Dir::new(name);
+    d.write("A.groovy", LINTED);
+    d.write(".groovyfmt.toml", &format!("[lint]\n{lint}\n"));
+    d
+}
+
+const MIXED: &str = "UnusedImport = \"error\"\nUnnecessarySemicolon = \"info\"";
+
+#[test]
+fn severities_reach_every_output() {
+    let d = severity_dir("severity", MIXED);
+    let lint = |args: &[&str]| {
+        let o = run(&d.0, &[&["--lint"], args].concat(), None);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", stderr(&o));
+        (stdout(&o), stderr(&o))
+    };
+    // after the message, so `path:line:col: Rule: ` is where it was, and before `(fixable)`
+    let (out, err) = lint(&[]);
+    assert_eq!(
+        out,
+        "A.groovy:1:1: UnusedImport: The [a.b.Unused] import is never referenced (error) (fixable)\nA.groovy:2:10: UnnecessarySemicolon: Semicolons as line endings can be removed safely (info) (fixable)\n"
+    );
+    assert_eq!(
+        err,
+        "2 violations in 1 files (UnnecessarySemicolon 1, UnusedImport 1), 1 error, 1 info\n"
+    );
+    let (out, _) = lint(&["--output-format", "github"]);
+    assert!(out.starts_with("::error file=A.groovy,line=1,"), "{out}");
+    assert!(out.contains("\n::notice file=A.groovy,line=2,"), "{out}");
+    let (out, _) = lint(&["--output-format", "json"]);
+    assert!(
+        out.contains(r#""rule":"UnusedImport","severity":"error","#),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#""rule":"UnnecessarySemicolon","severity":"info","#),
+        "{out}"
+    );
+    assert!(!out.contains("below_fail_level"), "no level set: {out}");
+    let (out, _) = lint(&["--output-format", "sarif"]);
+    assert!(
+        out.contains(r#""ruleId":"UnusedImport","ruleIndex":0,"level":"error""#),
+        "{out}"
+    );
+    assert_eq!(out.matches(r#""level":"note""#).count(), 1, "{out}");
+
+    let o = stdout(&run(&d.0, &["--rules"], None));
+    let line = |rule: &str| o.lines().find(|l| l.contains(rule)).unwrap().to_string();
+    assert!(line(" UnusedImport ").starts_with("on   UnusedImport "));
+    assert!(line(" UnusedImport ").ends_with(" [error, config]"), "{o}");
+    assert!(
+        line(" UnnecessarySemicolon ").ends_with(" [info, config]"),
+        "{o}"
+    );
+    assert_eq!(o.matches(" [").count(), 2, "the defaults are unmarked: {o}");
+    let o = stdout(&run(&d.0, &["--explain", "UnusedImport"], None));
+    assert!(o.contains("Here: on (error)."), "{o}");
+}
+
+#[test]
+fn fail_on_decides_the_exit_status_and_hides_nothing() {
+    let d = severity_dir("fail-on", MIXED);
+    let code = |args: &[&str]| run(&d.0, &[&["--lint"], args].concat(), None).status.code();
+    for (level, want) in [("info", 1), ("warning", 1), ("error", 1), ("none", 0)] {
+        assert_eq!(code(&["--fail-on", level]), Some(want), "{level}");
+    }
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nUnnecessarySemicolon = \"info\"\n",
+    );
+    for (level, want) in [("info", 1), ("warning", 1), ("error", 0), ("none", 0)] {
+        assert_eq!(code(&["--fail-on", level]), Some(want), "{level}");
+    }
+    // what is below the level is still shown and counted
+    let o = run(&d.0, &["--lint", "--fail-on=error"], None);
+    assert_eq!(stdout(&o).lines().count(), 2);
+    assert_eq!(
+        stderr(&o),
+        "2 violations in 1 files (UnnecessarySemicolon 1, UnusedImport 1), 1 warning, 1 info, 2 below the fail level\n"
+    );
+    let o = run(
+        &d.0,
+        &["--lint", "--fail-on=warning", "--output-format=json"],
+        None,
+    );
+    assert!(
+        stdout(&o).contains(r#""diagnostics":2,"below_fail_level":1}"#),
+        "{}",
+        stdout(&o)
+    );
+
+    // each file by its own config; the option wins over all of them
+    d.write(".groovyfmt.toml", "[lint]\nfail_on = \"error\"\n");
+    assert_eq!(code(&[]), Some(0));
+    d.write("sub/A.groovy", LINTED);
+    d.write(
+        "sub/.groovyfmt.toml",
+        "[lint]\nUnusedImport = \"error\"\nfail_on = \"error\"\n",
+    );
+    assert_eq!(code(&[]), Some(1));
+    assert_eq!(code(&["A.groovy"]), Some(0));
+    assert_eq!(code(&["A.groovy", "--fail-on", "info"]), Some(1));
+
+    for (args, msg) in [
+        (
+            &["--lint", "--fail-on", "high"][..],
+            "unknown --fail-on `high`",
+        ),
+        (&["--check", "--fail-on", "error"], "--fail-on needs --lint"),
+    ] {
+        let o = run(&d.0, args, None);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&o).contains(msg), "{}", stderr(&o));
+    }
+}
+
+#[test]
+fn fail_on_with_fix_strict_and_baseline() {
+    let d = severity_dir(
+        "fail-on-fix",
+        "fail_on = \"error\"\nUnusedImport = \"error\"",
+    );
+    // --diff wrote nothing, so an error it would fix still fails; one below the level doesn't
+    let code = |args: &[&str]| run(&d.0, &[&["--lint"], args].concat(), None).status.code();
+    assert_eq!(code(&["--fix", "--diff"]), Some(1));
+    d.write("B.groovy", "def a = 1;\n");
+    assert_eq!(code(&["--fix", "--diff", "B.groovy"]), Some(0));
+
+    // the baseline holds a violation whatever its severity, and doesn't record one
+    let o = run(&d.0, &["--lint", "--write-baseline"], None);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stderr(&o).contains("wrote 3 violations"), "{}", stderr(&o));
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nUnnecessarySemicolon = \"error\"\n",
+    );
+    let base = ["--baseline", ".groovyfmt-baseline.json"];
+    let o = run(&d.0, &[&["--lint"], &base[..]].concat(), None);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(stderr(&o), "0 violations in 2 files, 3 in the baseline\n");
+    // --strict still fails on a stale entry and a skipped file, which have no severity
+    d.write("B.groovy", "def a = 1\n");
+    let strict = ["--strict", "--fail-on", "none"];
+    assert_eq!(code(&[&base[..], &strict].concat()), Some(1));
+    assert_eq!(code(&strict), Some(0));
+    d.write("B.groovy", "def a = {\n");
+    assert_eq!(code(&strict), Some(1));
+
+    // a suppressed violation is gone, however serious
+    d.write("B.groovy", "def a = 1; // groovyfmt-ignore\n");
+    assert_eq!(code(&["B.groovy"]), Some(0));
+    // --fix fixes every severity
+    d.write("B.groovy", LINTED);
+    d.write(".groovyfmt.toml", &format!("[lint]\n{MIXED}\n"));
+    assert_eq!(code(&["--fix", "--fail-on", "error"]), Some(0));
+    assert_eq!(d.read("B.groovy"), "def a = 1\n");
+}
+
+#[test]
+fn presets_choose_the_rules_and_rules_says_so() {
+    let d = Dir::new("presets");
+    d.write("A.groovy", LINTED);
+    d.write(
+        "build.gradle",
+        "dependencies {\n    implementation 'a:b:+'\n}\ndef a = 1;\n",
+    );
+    let lint = || {
+        let o = run(&d.0, &["--lint"], None);
+        let rules: Vec<String> = stdout(&o)
+            .lines()
+            .map(|l| l.split(": ").nth(1).unwrap().to_string())
+            .collect();
+        rules
+    };
+    let defaults = [
+        "UnusedImport",
+        "UnnecessarySemicolon",
+        "UnnecessarySemicolon",
+    ];
+    assert_eq!(lint(), defaults);
+    d.write(".groovyfmt.toml", "[lint]\nextends = [\"recommended\"]\n");
+    assert_eq!(lint(), defaults);
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nextends = [\"gradle\"]\nUnusedImport = \"error\"\nGradleJcenter = false\nGradleRemovedApi = true\n",
+    );
+    assert_eq!(lint(), ["UnusedImport", "GradleDynamicVersion"]);
+
+    let o = stdout(&run(&d.0, &["--rules"], None));
+    assert_eq!(o.lines().count(), groovyfmt::lint::RULES.len());
+    for (rule, on, note) in [
+        ("UnusedImport", "on ", " [error, config]"),
+        ("GradleRemovedApi", "on ", " [config]"),
+        ("GradleJcenter", "off", " [config]"),
+        ("GradleDynamicVersion", "on ", " [preset gradle]"),
+        ("DeadCode", "off", " [in no preset used]"),
+    ] {
+        let l = o.lines().find(|l| l[5..].starts_with(&format!("{rule} ")));
+        let l = l.unwrap_or_else(|| panic!("{rule}: {o}"));
+        assert!(l.starts_with(on) && l.ends_with(note), "{l}");
+    }
+
+    d.write(".groovyfmt.toml", "[lint]\nextends = [\"nope\"]\n");
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stderr(&o).contains("unknown preset `nope` in `lint.extends` (known: recommended, all, gradle, jenkins, spock)"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn fix_takes_the_rules_to_fix_or_to_leave() {
+    const SRC: &str = "import a.b.Unused\nimport a.b.C\nimport a.b.C\ndef a = 1;\nC c\n";
+    let fix = |args: &[&str]| {
+        let d = Dir::new("fix-rules");
+        d.write("A.groovy", SRC);
+        let o = run(&d.0, &[&["--lint"], args, &["A.groovy"]].concat(), None);
+        // what is left is still reported, and running it again changes nothing
+        let fixed = d.read("A.groovy");
+        run(&d.0, &[&["--lint"], args, &["A.groovy"]].concat(), None);
+        assert_eq!(d.read("A.groovy"), fixed, "{args:?}");
+        (fixed, o.status.code(), stdout(&o).lines().count())
+    };
+    let no_semi = SRC.replace(';', "");
+    let one_c = SRC.replacen("import a.b.C\n", "", 1);
+    let all = "import a.b.C\ndef a = 1\nC c\n".to_string();
+    assert_eq!(fix(&["--fix"]), (all.clone(), Some(0), 0));
+    assert_eq!(
+        fix(&["--fix=UnnecessarySemicolon"]),
+        (no_semi.clone(), Some(1), 2)
+    );
+    assert_eq!(
+        fix(&["--fix=UnnecessarySemicolon, UnusedImport,DuplicateImport"]),
+        (all, Some(0), 0)
+    );
+    assert_eq!(
+        fix(&["--fix=-UnusedImport,-DuplicateImport"]),
+        (no_semi.clone(), Some(1), 2)
+    );
+    // given twice, the lists add up; a rule with no fix may be left out of the fixing
+    assert_eq!(
+        fix(&[
+            "--fix=-UnusedImport",
+            "--fix=-UnnecessarySemicolon,-DeadCode"
+        ]),
+        (one_c, Some(1), 2)
+    );
+
+    let d = Dir::new("fix-rules-bad");
+    d.write("A.groovy", SRC);
+    d.write(".groovyfmt.toml", "[lint]\nUnnecessarySemicolon = false\n");
+    for (arg, msg) in [
+        (
+            "--fix=UnusedImports",
+            "--fix: unknown rule `UnusedImports` (did you mean `UnusedImport`?)",
+        ),
+        ("--fix=-unusedimport", "did you mean `UnusedImport`?"),
+        ("--fix=false", "unknown rule `false` (--rules lists them)"),
+        ("--fix=", "unknown rule ``"),
+        ("--fix=UnusedImport,", "unknown rule ``"),
+        ("--fix=DeadCode", "--fix: DeadCode has no automatic fix"),
+        ("--fix=UnusedImport,-DuplicateImport", "not both"),
+    ] {
+        let o = run(&d.0, &["--lint", arg], None);
+        assert_eq!(o.status.code(), Some(2), "{arg}");
+        assert!(stderr(&o).contains(msg), "{arg}: {}", stderr(&o));
+        assert_eq!(d.read("A.groovy"), SRC, "{arg}");
+    }
+    // naming a rule doesn't turn it on
+    let o = run(&d.0, &["--lint", "--fix=UnnecessarySemicolon"], None);
+    assert_eq!(d.read("A.groovy"), SRC);
+    assert!(
+        stderr(&o).starts_with("fixed 0 violations"),
+        "{}",
+        stderr(&o)
+    );
+    // --fix still takes no separate word: that is a path
+    let o = run(&d.0, &["--lint", "--fix", "UnusedImport"], None);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(d.read("A.groovy"), SRC);
+}
+
+#[test]
+fn lint_reads_stdin_as_the_file_it_names() {
+    let d = Dir::new("lint-stdin");
+    d.write("sub/.groovyfmt.toml", "[lint]\nUnusedImport = \"error\"\n");
+    let gradle = "import a.b.Unused\nrepositories {\n    jcenter()\n}\ndef a = 1;\n";
+    d.write("sub/build.gradle", gradle);
+    // byte for byte what linting the file prints, in every format, whether or not it exists
+    let as_file = |fmt: &str| {
+        run(
+            &d.0,
+            &["--lint", "--output-format", fmt, "sub/build.gradle"],
+            None,
+        )
+    };
+    let as_stdin = |fmt: &str, path: &str| {
+        let args = [
+            "--lint",
+            "--stdin",
+            "--output-format",
+            fmt,
+            "--stdin-filepath",
+            path,
+        ];
+        run(&d.0, &args, Some(gradle))
+    };
+    for fmt in ["text", "github", "json", "sarif"] {
+        let (f, s) = (as_file(fmt), as_stdin(fmt, "sub/build.gradle"));
+        assert_eq!(f.status.code(), Some(1), "{fmt}");
+        assert!(stdout(&f).contains("GradleJcenter"), "{fmt}");
+        assert_eq!(s, f, "{fmt}");
+        let new = as_stdin(fmt, "sub/other.gradle");
+        assert_eq!(
+            stdout(&new).replace("other.gradle", "build.gradle"),
+            stdout(&f),
+            "{fmt}"
+        );
+    }
+
+    // without a path: the working directory's config, and no rule that goes by a file's name
+    let o = run(&d.0, &["--stdin", "--lint"], Some(gradle));
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stdout(&o),
+        "<stdin>:1:1: UnusedImport: The [a.b.Unused] import is never referenced (fixable)\n<stdin>:5:10: UnnecessarySemicolon: Semicolons as line endings can be removed safely (fixable)\n"
+    );
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nClassNameSameAsFilename = true\n",
+    );
+    let lint =
+        |args: &[&str], src: &str| run(&d.0, &[&["--lint", "--stdin"], args].concat(), Some(src));
+    assert_eq!(lint(&[], "class A { }\n").status.code(), Some(0));
+    let o = lint(&["--stdin-filepath", "B.groovy"], "class A { }\n");
+    assert!(
+        stdout(&o).contains("ClassNameSameAsFilename"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
+fn lint_stdin_skips_excludes_and_baselines_like_a_file() {
+    let d = Dir::new("lint-stdin-edges");
+    d.write(
+        ".groovyfmt.toml",
+        "exclude = [\"gen/**\"]\nbaseline = \"b.json\"\n",
+    );
+    d.write("A.groovy", LINTED);
+    let o = run(&d.0, &["--lint", "--write-baseline"], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let lint =
+        |args: &[&str], src: &str| run(&d.0, &[&["--lint", "--stdin"], args].concat(), Some(src));
+    // the buffer is newer than the file: only what is new in it is reported
+    let o = lint(
+        &["--stdin-filepath", "A.groovy"],
+        &format!("{LINTED}def b = 2;\n"),
+    );
+    assert_eq!(stdout(&o).lines().count(), 1, "{}", stdout(&o));
+    assert!(stdout(&o).starts_with("A.groovy:3:10: "), "{}", stdout(&o));
+    assert_eq!(d.read("A.groovy"), LINTED);
+
+    let o = lint(&["--stdin-filepath", "gen/A.groovy", "--strict"], LINTED);
+    assert_eq!((o.status.code(), stdout(&o)), (Some(0), String::new()));
+    let o = lint(
+        &["--stdin-filepath", "gen/A.groovy", "--output-format=json"],
+        LINTED,
+    );
+    assert!(stdout(&o).contains("\"files\":[\n]"), "still a document");
+
+    // one that doesn't parse is skipped, as a file is, and --strict says where
+    let broken = "def x = {\n";
+    let o = lint(&[], broken);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stderr(&o).contains("1 skipped"), "{}", stderr(&o));
+    let o = lint(&["--strict"], broken);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("skipped <stdin>: parse error"),
+        "{}",
+        stderr(&o)
+    );
+    let o = lint(&["--output-format", "json"], broken);
+    assert!(
+        stdout(&o).contains("\"rule\":\"ParseError\""),
+        "{}",
+        stdout(&o)
+    );
+    assert_eq!(lint(&["--strict"], "").status.code(), Some(0), "empty");
+
+    for (args, msg) in [
+        (&["--lint", "--stdin", "--fix"][..], "only reports"),
+        (&["--lint", "--stdin", "--write-baseline"], "only reports"),
+        (
+            &["--lint", "--stdin", "--changed-since", "HEAD"],
+            "only reports",
+        ),
+        (&["--lint", "--stdin", "A.groovy"], "takes no paths"),
+        (&["--lint", "--stdin-filepath", "A.groovy"], "needs --stdin"),
+        (&["--check", "--stdin"], "can't be combined"),
+        (&["--stdin", "--rules"], "can't be combined"),
+    ] {
+        let o = run(&d.0, args, Some(LINTED));
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&o).contains(msg), "{args:?}: {}", stderr(&o));
+    }
+}
+
+#[test]
+fn checkstyle_gitlab_and_html_reports() {
+    let d = Dir::new("ci-reports");
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nUnusedImport = \"error\"\nUnnecessarySemicolon = \"info\"\n",
+    );
+    d.write("A.groovy", LINTED);
+    d.write("Broken.groovy", "def x = {\n");
+    d.write("Fine.groovy", PRETTY);
+    let lint = |args: &[&str]| run(&d.0, &[&["--lint", "--output-format"], args].concat(), None);
+    let o = lint(&["checkstyle"]);
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    assert_eq!(
+        stdout(&o),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<checkstyle version="groovyfmt {}">
+<file name="A.groovy">
+<error line="1" column="1" severity="error" message="The [a.b.Unused] import is never referenced" source="groovyfmt.UnusedImport"/>
+<error line="2" column="10" severity="info" message="Semicolons as line endings can be removed safely" source="groovyfmt.UnnecessarySemicolon"/>
+</file>
+<file name="Broken.groovy">
+<error line="1" column="10" severity="warning" message="expected `}}` to close the `{{` on line 1" source="groovyfmt.ParseError"/>
+</file>
+</checkstyle>
+"#,
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    let o = lint(&["gitlab", "."]);
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    let s = stdout(&o);
+    assert_eq!(s.lines().count(), 5, "{s}");
+    assert!(s.contains(r#"{"description":"UnusedImport: The [a.b.Unused] import is never referenced","check_name":"UnusedImport","fingerprint":""#), "{s}");
+    assert!(
+        s.contains(
+            r#","severity":"major","location":{"path":"A.groovy","lines":{"begin":1,"end":1}}}"#
+        ),
+        "{s}"
+    );
+    let o = lint(&["html"]);
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    let s = stdout(&o);
+    assert!(
+        s.starts_with("<!DOCTYPE html>") && s.ends_with("</html>\n"),
+        "{s}"
+    );
+    for part in [
+        r#"<tr><td>1:1</td><td class="error">error</td><td><a href="https://github.com/costajohnt/groovyfmt/blob/main/docs/lint.md#rules">UnusedImport</a></td><td>The [a.b.Unused] import is never referenced</td></tr>"#,
+        "<h2>Broken.groovy</h2>\n<p>skipped: parse error</p>",
+        "<p>2 violations in 3 files (UnnecessarySemicolon 1, UnusedImport 1), 1 error, 1 info, 1 skipped</p>",
+    ] {
+        assert!(s.contains(part), "{part}\n{s}");
+    }
+    assert!(!s.contains("Fine.groovy"), "{s}");
+
+    // nothing to report is still a document
+    for (fmt, want) in [
+        ("checkstyle", "</checkstyle>\n"),
+        ("gitlab", "[\n]\n"),
+        ("html", "</html>\n"),
+    ] {
+        let o = lint(&[fmt, "Fine.groovy"]);
+        assert_eq!(o.status.code(), Some(0), "{fmt}");
+        assert!(stdout(&o).ends_with(want), "{fmt}: {}", stdout(&o));
+        let o = run(&d.0, &["--syntax", "--output-format", fmt], None);
+        assert!(stdout(&o).contains("ParseError"), "{fmt}: {}", stdout(&o));
+        let o = run(&d.0, &["--check", "--output-format", fmt], None);
+        assert_eq!(o.status.code(), Some(2), "{fmt}");
+        assert!(
+            stderr(&o).contains(&format!(
+                "--output-format {fmt} works with --lint and --syntax"
+            )),
+            "{}",
+            stderr(&o)
+        );
+    }
+}
+
+#[test]
+fn fingerprints_follow_a_violation_however_lines_and_the_baseline_move() {
+    let d = Dir::new("fingerprints");
+    let prints = |fmt: &str| -> Vec<String> {
+        let o = run(&d.0, &["--lint", "--output-format", fmt], None);
+        let key = if fmt == "sarif" {
+            r#""groovyfmtLine/v1":""#
+        } else {
+            r#""fingerprint":""#
+        };
+        stdout(&o)
+            .split(key)
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    for fmt in ["sarif", "gitlab"] {
+        d.write(".groovyfmt.toml", "");
+        // the same line twice
+        d.write("A.groovy", "foo(1);\nfoo(1);\n");
+        let before = prints(fmt);
+        assert_eq!(before.len(), 2, "{fmt}");
+        assert_ne!(before[0], before[1], "{fmt}");
+        d.write(
+            "A.groovy",
+            "// moved down\n\nfoo(1);\ndef b = 2\n    foo(1);\n",
+        );
+        assert_eq!(prints(fmt), before, "{fmt}");
+        // with the first in a baseline, the second is still the second
+        d.write(".groovyfmt.toml", "baseline = \"b.json\"\n");
+        d.write("A.groovy", "foo(1);\n");
+        run(&d.0, &["--lint", "--write-baseline"], None);
+        d.write("A.groovy", "foo(1);\nfoo(1);\n");
+        assert_eq!(prints(fmt), before[1..], "{fmt}");
+    }
 }

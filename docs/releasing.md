@@ -6,6 +6,7 @@
 2. Run `gh workflow run ci.yml --ref main` and wait for it to pass. Pull requests and pushes skip the two macOS release builds and the macOS action and npm jobs (hosted macOS runners are scarce); this run has them, so a macOS break shows up before the tag does.
 3. Tag the merge commit `v<version>` and push the tag.
 4. When `release` has succeeded, update the [Homebrew](#homebrew) formula.
+5. In `mega-linter-plugin-groovyfmt/groovyfmt.megalinter-descriptor.yml`, set the new version (the install command and the npm package) and the SHA-256 of the two linux-musl archives, from their `.sha256` files. It can only be done after the release, since the archives don't exist before it.
 
 `release.yml` then checks the tag (`check`), runs all of `ci.yml` on it (`ci`), and creates the GitHub release with the five archives and their `.sha256` files (`release`): a `.tar.gz` for each Linux and macOS target and a `.zip` for Windows, plus the VS Code extension as `groovyfmt-<version>.vsix`. The `jetbrains` job tests and packages the JetBrains plugin before that, and `release` attaches `groovyfmt-jetbrains-<version>.zip` with the rest: releases are immutable, so no asset can be added once one is published, and a failed plugin build stops the release. The pre-commit hooks (`.pre-commit-hooks.yaml`) and the GitHub Action (`action.yml`) need nothing more: they are used straight from the tag. Each job that uses the archives first compares them with the SHA-256 their build jobs gave as outputs (`.github/scripts/verify-archives.sh`), which no other job of the run can change.
 

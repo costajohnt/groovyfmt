@@ -14,16 +14,19 @@ max_line_length = 120       # wrap longer lines where that is safe, 40 to 400 (d
 exclude = ["generated/**", "**/*.gsh"] # skip these files and directories
 baseline = ".groovyfmt-baseline.json"   # lint reports only what isn't in it
 
-[lint]                      # rule = true/false; unlisted rules keep their default
+[lint]                      # rule = true/false or a severity; unlisted rules keep their default
 UnnecessaryGString = true
 UnusedImport = false
+DeadCode = "error"          # on, as "error", "warning" (the same as true) or "info"
+extends = ["recommended"]   # the presets to start from: also "all", "gradle", "jenkins", "spock"
+fail_on = "info"            # --lint exits 1 from this severity up; "none": never
 gradle_compile_replacement = "implementation" # or "api": lets --fix replace Gradle's removed `compile`
 ```
 
 - `normalize_spacing` and `max_line_length` are described in [formatting](formatting.md).
-- `baseline` and the `[lint]` rule names are described in [lint](lint.md), and so is `gradle_compile_replacement` ([fixing](lint.md#fixing)). `"api"` needs the `java-library` plugin, which makes the `api` configuration: in a file that applies only `java` or `application`, `compile` is reported but not fixed.
+- `baseline`, the `[lint]` rule names and [presets](lint.md#presets) and [severities](lint.md#severity-and-the-exit-status) are described in [lint](lint.md), and so is `gradle_compile_replacement` ([fixing](lint.md#fixing)). `"api"` needs the `java-library` plugin, which makes the `api` configuration: in a file that applies only `java` or `application`, `compile` is reported but not fixed.
 
-Unknown keys, and rule names within two edits of a known one, are errors, so a typo can't silently do nothing. A rule name groovyfmt doesn't know otherwise (one a newer version added) is a warning and is ignored, so a config written for a newer groovyfmt still works with an older one; with `--strict` it is an error. A `.groovyfmt.toml` in a git repository that is a symlink must point inside the repository (for a submodule, the superproject). A config file can only fail the run when groovyfmt reaches a file or directory it governs. `-v` prints each config in use.
+Unknown keys, unknown presets, and rule names within two edits of a known one, are errors, so a typo can't silently do nothing. A rule name groovyfmt doesn't know otherwise (one a newer version added) is a warning and is ignored, so a config written for a newer groovyfmt still works with an older one; with `--strict` it is an error. A `.groovyfmt.toml` in a git repository that is a symlink must point inside the repository (for a submodule, the superproject). A config file can only fail the run when groovyfmt reaches a file or directory it governs. `-v` prints each config in use.
 
 ## Migrating from CodeNarc
 

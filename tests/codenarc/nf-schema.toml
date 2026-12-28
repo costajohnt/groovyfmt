@@ -1,5 +1,5 @@
 # groovyfmt --import-codenarc .groovylintrc.json
-# (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.1 presets)
+# (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.3 presets)
 
 [lint]
 UnusedImport = true
@@ -20,7 +20,7 @@ ConstantIfExpression = true
 UnnecessaryGString = false
 UnnecessaryGroovyImport = true
 ImportFromSamePackage = true
-DeadCode = true
+DeadCode = "error"
 DuplicateSetValue = true
 EqualsAndHashCode = true
 EqualsOverloaded = true
@@ -50,9 +50,9 @@ RandomDoubleCoercedToZero = true
 UnnecessaryInstanceOfCheck = true
 UnnecessaryModOne = true
 ClassNameSameAsFilename = true
-UnusedPrivateField = true
-UnusedPrivateMethod = true
-UnusedVariable = true
+UnusedPrivateField = "error"
+UnusedPrivateMethod = "error"
+UnusedVariable = "error"
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
 # Enabled in the source, no groovyfmt equivalent yet (100):
