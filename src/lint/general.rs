@@ -2,10 +2,10 @@
 //! conditions, duplicate keys and cases, GStrings and semicolons, and the helpers on
 //! imports and GStrings other modules and `--fix` share.
 
-use super::{Edit, Rule, Violation, at, own_lines, unused};
+use super::{COMMENT, Edit, Kind, Rule, Violation, at, own_lines, unused};
 use crate::text;
 use std::collections::{HashMap, HashSet};
-use tree_sitter::{Node, Tree};
+use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
     Rule {
@@ -157,6 +157,28 @@ pub(super) const RULES: &[Rule] = &[
     },
 ];
 
+/// The kinds `node` has something to do for, the ones `kept_semicolons` reads included, and
+/// `class_declaration`, for the Spock rules.
+pub(super) fn looks_at(kind: &str) -> bool {
+    matches!(
+        kind,
+        ";" | "binary_expression"
+            | "catch_clause"
+            | "class_body"
+            | "class_declaration"
+            | "finally_clause"
+            | "for_in_statement"
+            | "for_statement"
+            | "if_statement"
+            | "map_literal"
+            | "source_file"
+            | "string_literal"
+            | "switch_block"
+            | "try_statement"
+            | "while_statement"
+    ) || kind.contains("enum")
+}
+
 /// This module's rules on node `n`, whose kind is `kind`, in `lint_with`'s preorder walk:
 /// `rest` is the nodes after it.
 /// `kept` is the `;`s found so far that must stay (`kept_semicolons`).
@@ -262,14 +284,74 @@ pub(crate) fn import_has(d: Node, t: &str) -> bool {
     d.children(&mut c).any(|k| !k.is_named() && k.kind() == t)
 }
 
-/// UnusedImport + DuplicateImport.
-pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
-    let (mut decls, mut used) = (Vec::new(), HashSet::new());
-    crate::preorder(tree.root_node(), |n| match n.kind() {
+/// Which of some names a file uses. Every word of the file is asked about, so most are turned
+/// away by their first byte and length before the map hashes them.
+struct Used {
+    names: HashMap<String, bool>,
+    /// By first byte, a bit for each length a name has
+    lengths: [u64; 256],
+}
+
+impl Used {
+    fn of(names: impl Iterator<Item = String>) -> Used {
+        let mut used = Used {
+            names: HashMap::new(),
+            lengths: [0; 256],
+        };
+        for name in names {
+            if let Some(&b) = name.as_bytes().first() {
+                used.lengths[usize::from(b)] |= 1 << (name.len() % 64);
+                used.names.insert(name, false);
+            }
+        }
+        used
+    }
+
+    fn see(&mut self, word: &str) {
+        if let Some(&b) = word.as_bytes().first()
+            && self.lengths[usize::from(b)] & (1 << (word.len() % 64)) != 0
+            && let Some(seen) = self.names.get_mut(word)
+        {
+            *seen = true;
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.names.get(name) == Some(&true)
+    }
+}
+
+impl<'a> Extend<&'a str> for Used {
+    fn extend<I: IntoIterator<Item = &'a str>>(&mut self, words: I) {
+        words.into_iter().for_each(|w| self.see(w));
+    }
+}
+
+/// UnusedImport + DuplicateImport. `nodes`: the file's in preorder, and `about` each one's kind.
+pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Violation>) {
+    let each = || nodes.iter().copied().zip(about.iter().copied());
+    let decls: Vec<Node> = each()
+        .filter(|(_, (kind, _))| *kind == "import_declaration")
+        .map(|(n, _)| n)
+        .collect();
+    let Some(root) = nodes.first().copied().filter(|_| !decls.is_empty()) else {
+        return;
+    };
+    let mut used = Used::of(decls.iter().flat_map(|d| {
+        let mut names = import_property_names(*d, src);
+        names.push(import_name(*d, src).1.to_string());
+        names
+    }));
+    // where the last node ends whose children aren't looked at
+    let mut past = 0;
+    for (n, (kind, bits)) in each() {
+        if n.start_byte() < past {
+            continue;
+        }
         // An import's own name and alias aren't uses, but its annotations are:
         // `@Library('x') import y` uses the `Library` import (#165)
-        "import_declaration" => {
-            decls.push(n);
+        if kind == "import_declaration" {
+            past = n.end_byte();
             let mut c = n.walk();
             for a in n.named_children(&mut c) {
                 if a.kind().contains("annotation") {
@@ -279,41 +361,36 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
                             false
                         } else {
                             if m.child_count() == 0 {
-                                used.insert(text(m, src));
+                                used.see(text(m, src));
                             }
                             true
                         }
                     });
                 }
             }
-            false
-        }
-        // a whole word in a comment ({@link Foo}) counts as a use, as in CodeNarc
-        k if k.contains("comment") => {
+        } else if bits & COMMENT != 0 {
+            // a whole word in a comment ({@link Foo}) counts as a use, as in CodeNarc
+            past = n.end_byte();
             used.extend(words(text(n, src)));
-            false
-        }
-        // `"$Name.CONST"` is one leaf whose text keeps the `$` and the dots
-        "gstring_dollar_interpolation" => {
+        } else if kind == "gstring_dollar_interpolation" {
+            // `"$Name.CONST"` is one leaf whose text keeps the `$` and the dots
+            past = n.end_byte();
             used.extend(text(n, src).trim_start_matches('$').split('.'));
-            false
-        }
-        _ => {
+        } else {
             // The grammar leaves some interpolations as plain text: `"""` holding
             // `"${Name.x}"`, and `$Café.v` or `$Ä`, as its `$name` is ASCII only (#192). Count
             // the names after each unescaped `$` of the whole string.
-            if n.kind() == "string_literal" && !text(n, src).starts_with('\'') {
+            if kind == "string_literal" && !text(n, src).starts_with('\'') {
                 dollar_names(text(n, src), &mut used);
             }
             if n.child_count() == 0 {
-                used.insert(text(n, src));
+                used.see(text(n, src));
             }
-            true
         }
-    });
+    }
     // Hubitat appends an `#include`d library to the file, and the library uses the file's
     // imports, so in such a file none can be removed (#192)
-    let include = hubitat_include(src, tree.root_node());
+    let include = hubitat_include(src, root);
     let rebound = rebound(src, &decls);
     let mut seen = HashSet::new();
     for d in decls.iter().copied() {
@@ -360,7 +437,7 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
         // StaticImportVisitor looks up getFoo / setFoo for it)
         let property_used = import_property_names(d, src)
             .iter()
-            .any(|p| used.contains(p.as_str()));
+            .any(|p| used.contains(p));
         if !symbol.is_empty() && !used.contains(symbol) && !property_used {
             v.push(Violation {
                 fix,
@@ -908,4 +985,23 @@ fn in_where_query(n: Node, src: &str) -> bool {
         p = a.parent();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quick check turns away only words that aren't one of the names.
+    #[test]
+    fn used_marks_the_names_seen() {
+        let long = "x".repeat(64);
+        let names = ["Foo", "Bar", "Été", &long, ""];
+        let mut used = Used::of(names.iter().map(|n| n.to_string()));
+        // the length and first letter of a name, a length 64 off, a first byte shared
+        used.extend(["Fob", "Fo", "", "xx", "Ève", "bar"]);
+        assert!(names.iter().all(|n| !used.contains(n)));
+        used.extend(["Foo", "Été", long.as_str()]);
+        assert!(["Foo", "Été", &long].iter().all(|n| used.contains(n)));
+        assert!(!used.contains("Bar") && !used.contains("Fob"));
+    }
 }

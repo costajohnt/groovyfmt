@@ -185,9 +185,50 @@ impl<'a> Locator<'a> {
     }
 }
 
+/// What a node's kind is named after, for the checks made on every node of a file: `STRING` a
+/// string, `COMMENT` a comment, `MODIFIER` a modifier or an annotation. Searching the kind's
+/// name for a word costs more than everything else those passes do, so it is done once per kind.
+pub(crate) mod kind {
+    use tree_sitter::{Language, Node};
+
+    pub const STRING: u8 = 1;
+    pub const COMMENT: u8 = 2;
+    pub const MODIFIER: u8 = 4;
+
+    /// Whether `n` is of one of the kinds in `of`.
+    pub fn is(n: Node, of: u8) -> bool {
+        static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            let lang = Language::new(crate::GROOVY);
+            let bits = |id| {
+                let kind = lang.node_kind_for_id(id).unwrap_or("");
+                let named = |bit, words: &[&str]| {
+                    if words.iter().any(|w| kind.contains(w)) {
+                        bit
+                    } else {
+                        0
+                    }
+                };
+                named(STRING, &["string"])
+                    // `groovydoc_comment`
+                    | named(COMMENT, &["comment", "doc"])
+                    | named(MODIFIER, &["annotation", "modifier"])
+            };
+            (0..lang.node_kind_count())
+                .map(|id| u16::try_from(id).map_or(0, bits))
+                .collect()
+        });
+        // an ERROR node's id is past the table, and it is none of these
+        table
+            .get(usize::from(n.kind_id()))
+            .is_some_and(|k| k & of != 0)
+    }
+}
+
 /// Source text of a node.
 pub fn text<'a>(n: Node, src: &'a str) -> &'a str {
-    n.utf8_text(src.as_bytes()).unwrap_or("")
+    // not `utf8_text`, which checks again that the text is UTF-8
+    src.get(n.byte_range()).unwrap_or("")
 }
 
 /// First ERROR or MISSING node in document order, if any.
@@ -754,6 +795,29 @@ pub(crate) mod scaling {
 
 #[cfg(test)]
 mod tests {
+    /// `kind::is` says what searching the kind's name would.
+    #[test]
+    fn kinds_by_name() {
+        use super::kind::{COMMENT, MODIFIER, STRING, is};
+        let src = "/** d */\n@A private x = \"a${b}\" + 'c' // e\n/* f */ def ) }";
+        let tree = super::parse(src);
+        let mut seen = 0;
+        super::preorder(tree.root_node(), |n| {
+            let k = n.kind();
+            let string = k.contains("string");
+            let comment = k.contains("comment") || k.contains("doc");
+            let modifier = k.contains("annotation") || k.contains("modifier");
+            assert_eq!(is(n, STRING), string, "{k}");
+            assert_eq!(is(n, COMMENT), comment, "{k}");
+            assert_eq!(is(n, MODIFIER), modifier, "{k}");
+            assert_eq!(is(n, STRING | COMMENT), string || comment, "{k}");
+            seen |= u8::from(string) | u8::from(comment) << 1 | u8::from(modifier) << 2;
+            seen |= u8::from(n.is_error()) << 3;
+            true
+        });
+        assert_eq!(seen, 15, "a kind of each, and an error");
+    }
+
     /// The scanner's lookaheads past a `{…}` or `(…)` stop after a fixed number of steps, so
     /// lines that each start one and never close it (or hide its close in a slashy string,
     /// which the lookahead doesn't know) parse in linear time, not quadratic.

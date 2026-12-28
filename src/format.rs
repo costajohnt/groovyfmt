@@ -4,6 +4,7 @@
 //! accepted, so a wrong heuristic below yields `Skipped`, never a corrupted file.
 
 use crate::equiv::whitespace_only;
+use crate::kind;
 use crate::text;
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -409,11 +410,10 @@ impl<'t> Walk<'t> {
             if depth > 1 && n.end_byte() <= byte {
                 // wholly before `byte`: on to the next sibling, or back up after the last one
                 if self.cursor.goto_next_sibling() {
-                    let k = n.kind();
-                    let after = if k.contains("comment") {
+                    let after = if kind::is(n, kind::COMMENT) {
                         self.stack[depth - 1].1
                     } else {
-                        k.contains("annotation") || k.contains("modifier")
+                        kind::is(n, kind::MODIFIER)
                     };
                     self.stack[depth - 1] = (self.cursor.node(), after);
                     self.tokens.pop();
@@ -448,10 +448,8 @@ impl<'t> Walk<'t> {
 
 /// Where `n` starts, if it is a string, a comment or a leaf.
 fn token_start(n: Node) -> Option<usize> {
-    let k = n.kind();
     // ponytail: kind-name sniffing is grammar-specific; the token check in format() catches misses.
-    (n.child_count() == 0 || k.contains("string") || k.contains("comment") || k.contains("doc"))
-        .then(|| n.start_byte())
+    (n.child_count() == 0 || kind::is(n, kind::STRING | kind::COMMENT)).then(|| n.start_byte())
 }
 
 /// True when `byte` falls strictly inside a string or comment token (not at its first byte).

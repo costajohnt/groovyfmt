@@ -16,6 +16,7 @@
 //! spacing changes; the rules below leave the ambiguous shapes (`a -b`, `foo (x).y`) alone so
 //! the check doesn't have to.
 
+use crate::kind;
 use std::cell::Cell;
 use tree_sitter::{Node, Tree};
 
@@ -55,11 +56,9 @@ struct Tok<'t> {
 }
 
 pub(crate) fn is_atom(n: Node) -> bool {
-    let k = n.kind();
     n.child_count() == 0
-        || k.contains("string")
-        || k.contains("comment")
-        || k == "quoted_identifier"
+        || kind::is(n, kind::STRING | kind::COMMENT)
+        || n.kind() == "quoted_identifier"
 }
 
 /// Whether the `+` or `-` at `sign` follows a name in parentheses, `(width) - 1`: the grammar
@@ -270,7 +269,7 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
     use Want::*;
     let (ak, bk) = (a.node.kind(), b.node.kind());
     let (pa, pb) = (a.parent, b.parent);
-    if a.table || b.table || ak.contains("comment") || bk.contains("comment") {
+    if a.table || b.table || kind::is(a.node, kind::COMMENT) || kind::is(b.node, kind::COMMENT) {
         return (Keep, "");
     }
     if MEMBER.contains(&ak) || MEMBER.contains(&bk) {

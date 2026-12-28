@@ -50,6 +50,7 @@
 - `--lint` takes about a third less time on large projects. To know whether a base class is a Spock spec it parsed every file of the project; now it parses only the files that may declare that class. The search for uses of private members builds its index on every core.
 - Directories are listed on every core, which takes about 8% off `--lint` of gradle, a project of 18,000 directories. Smaller projects gain little.
 - The language server skips the diagnostics of a change when a newer one of the same document is already waiting, so it keeps up with typing in a large file. After a save it parses only the files that changed for the Spock rules, not the whole project. A client that supports `codeAction/resolve` gets a fix's edit when the user picks it, so moving the cursor no longer works out every fix. ([#317](https://github.com/costajohnt/groovyfmt/issues/317))
+- Linting and formatting do less work per node of the syntax tree: `--lint` takes about 10% less time and `--check` about 8% less.
 
 ## 0.32.1 (2026-12-23)
 

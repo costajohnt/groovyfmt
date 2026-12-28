@@ -258,6 +258,10 @@ impl<'a> GradleCtx<'a> {
             name.is_some_and(|f| f == "settings.gradle" || f.ends_with("init.gradle"));
         let deprecated_space = std::cell::OnceCell::new();
         crate::preorder(root, |n| {
+            // punctuation and keywords, over half of the nodes: nothing here is about them
+            if !n.is_named() {
+                return true;
+            }
             cx.groovy4.visit(src, n);
             cx.plugins.extend(applied_plugin(src, n));
             cx.applies_script |= apply_value(src, n, "from").is_some();
@@ -532,11 +536,11 @@ struct Groovy4<'a> {
 
 impl<'a> Groovy4<'a> {
     fn visit(&mut self, src: &'a str, n: Node<'a>) {
-        let p = n.parent();
-        let field = |f: &str| p.is_some_and(|p| p.child_by_field_name(f) == Some(n));
+        // asked for only where it matters: tree-sitter finds it from the root down
+        let parent = || n.parent();
         match n.kind() {
             "import_declaration" => {
-                if p.is_some_and(|p| p.kind() == "source_file") {
+                if parent().is_some_and(|p| p.kind() == "source_file") {
                     self.last_import = Some(n);
                 }
                 let Some(name) = n.child_by_field_name("name") else {
@@ -565,12 +569,15 @@ impl<'a> Groovy4<'a> {
                     self.uses.push((n, rest, new, true));
                 }
             }
-            "type_identifier" | "identifier"
-                if !p.is_some_and(|p| matches!(p.kind(), "qualified_name" | "qualified_type"))
-                    && !["field", "name", "alias", "key"].iter().any(|f| field(f)) =>
-            {
+            "type_identifier" | "identifier" => {
                 if let Some((name, new)) =
                     GROOVY4_MOVED.iter().take(3).find(|m| m.0 == text(n, src))
+                    && !parent().is_some_and(|p| {
+                        matches!(p.kind(), "qualified_name" | "qualified_type")
+                            || ["field", "name", "alias", "key"]
+                                .iter()
+                                .any(|f| p.child_by_field_name(f) == Some(n))
+                    })
                 {
                     self.uses.push((n, name, new, false));
                 }
@@ -855,6 +862,20 @@ fn convention_read<'a>(
 ) -> Option<(Node<'a>, &'a str, &'static str, u32)> {
     let is = |p: Node, field: &str| p.child_by_field_name(field) == Some(n);
     let known = |name: &str| READS.iter().any(|r| r.0 == name);
+    // by the text first: tree-sitter finds a node's parent from the root down
+    let maybe = match n.kind() {
+        "field_access" => n
+            .child_by_field_name("object")
+            .is_some_and(|o| text(o, src) == "project"),
+        "identifier" => {
+            let first = text(n, src).trim_start_matches('$').split('.').next();
+            first.is_some_and(|x| x == "project" || known(x))
+        }
+        _ => false,
+    };
+    if !maybe {
+        return None;
+    }
     let p = n.parent()?;
     let name = match n.kind() {
         // `project.libsDir`, not `project.libsDir = x` (a set, `convention`) or a call

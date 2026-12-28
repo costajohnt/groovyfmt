@@ -250,7 +250,15 @@ fn rejected(src: &str, tree: &Tree) -> Vec<(Range<usize>, String)> {
 /// field, joining the lines. The formatter skips such a file. Found from the `>`s.
 pub(crate) fn split_type_arguments<'a>(src: &str, root: Node<'a>) -> Vec<Node<'a>> {
     let mut nodes = Locator::new(root);
+    // The name after such a `>` is on a later line. After most of a file's `>`s, the ones of
+    // `->` and comparisons, there is code on the same line, and those cost no lookup.
+    let ends_line = |i: usize| {
+        let next = src[i + 1..].trim_start_matches([' ', '\t']).bytes().next();
+        !src[..i].ends_with('-')
+            && next.is_none_or(|b| !b.is_ascii_graphic() || b"/\\".contains(&b))
+    };
     src.match_indices('>')
+        .filter(|(i, _)| ends_line(*i))
         .filter_map(|(i, _)| {
             let mut up = nodes.at(i);
             up.next().filter(|n| n.kind() == ">")?;
@@ -562,6 +570,17 @@ mod tests {
         v.iter()
             .map(|e| format!("{}:{}: {}", e.line, e.col, e.message))
             .collect()
+    }
+
+    #[test]
+    fn type_arguments_at_a_lines_end() {
+        let found = |src: &str| split_type_arguments(src, crate::parse(src).root_node()).len();
+        for end in ["\n", " \t\n", "\r\n", " // why\n", " /* why */\n"] {
+            assert_eq!(found(&format!("def x = A.<T>{end}foo\n")), 1, "{end:?}");
+        }
+        assert_eq!(found("def x = A.<List<T>>\nfoo\n"), 1);
+        assert_eq!(found("def x = A.<T>foo\n"), 0);
+        assert_eq!(found("def x = { a -> \n a >\n b }\n"), 0);
     }
 
     fn checked(src: &str) -> Vec<String> {

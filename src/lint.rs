@@ -260,10 +260,14 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if tree.root_node().has_error() {
         return Err("parse error");
     }
-    let mut nodes = Vec::new();
+    // every node in preorder, and what `kinds` says of each
+    let (mut nodes, mut about) = (Vec::new(), Vec::new());
+    let table = kinds();
     let mut deepest = 0;
     crate::preorder_depth(tree.root_node(), |n, depth| {
         nodes.push(n);
+        let kind = table.get(usize::from(n.kind_id()));
+        about.push(kind.copied().unwrap_or(("", 0)));
         deepest = deepest.max(depth);
         true
     });
@@ -273,24 +277,23 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     let mut v = Vec::new();
     // this file's classes, for the Spock rules, read the first time a class needs them
     let local = std::cell::OnceCell::new();
-    general::imports(src, &tree, &mut v);
+    general::imports(src, &nodes, &about, &mut v);
     jenkins::check(path, src, tree.root_node(), &mut v);
     gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
     // the nodes each of basic, unused and imports looks at, in preorder
-    let table = kinds();
     let mut by_module: [Vec<Node>; 6] = Default::default();
-    for (i, &n) in nodes.iter().enumerate() {
-        let (kind, m) = table
-            .get(usize::from(n.kind_id()))
-            .copied()
-            .unwrap_or(("", 0));
-        if m != 0 {
-            for (j, list) in by_module.iter_mut().enumerate() {
-                if m & (1 << j) != 0 {
-                    list.push(n);
-                }
+    for (i, (&n, &(kind, m))) in nodes.iter().zip(&about).enumerate() {
+        if m == 0 {
+            continue;
+        }
+        for (j, list) in by_module.iter_mut().enumerate() {
+            if m & (1 << j) != 0 {
+                list.push(n);
             }
+        }
+        if m & GENERAL == 0 {
+            continue;
         }
         general::node(
             src,
@@ -355,14 +358,22 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     Ok(v)
 }
 
+/// A kind's name, and its bits (`kinds`).
+type Kind = (&'static str, u16);
+
+/// The bit of the kinds `general::node` looks at, and of comments.
+const GENERAL: u16 = 1 << 6;
+const COMMENT: u16 = 1 << 7;
+
 /// By node kind id: the kind's name, and a bit for each list in [basic, unused, imports,
-/// unused's name leaves, unused's dynamic member access, suppressions] whose kinds include it. Looking the
-/// name up here costs one call into tree-sitter per node instead of two, and each module
-/// sees only its own nodes: a pass over every node per module cost 25% of `--lint`.
-fn kinds() -> &'static [(&'static str, u8)] {
+/// unused's name leaves, unused's dynamic member access, suppressions] whose kinds include it,
+/// then `GENERAL` and `COMMENT`. Looking the name up here costs one call into tree-sitter per
+/// node instead of two, and each module sees only its own nodes: a pass over every node per
+/// module cost 25% of `--lint`.
+fn kinds() -> &'static [Kind] {
     // the names borrow from the language, so it lives as long as the table
     static LANGUAGE: std::sync::OnceLock<tree_sitter::Language> = std::sync::OnceLock::new();
-    static TABLE: std::sync::OnceLock<Vec<(&'static str, u8)>> = std::sync::OnceLock::new();
+    static TABLE: std::sync::OnceLock<Vec<Kind>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let lang = LANGUAGE.get_or_init(|| crate::GROOVY.into());
         let modules = [
@@ -383,7 +394,9 @@ fn kinds() -> &'static [(&'static str, u8)] {
                     .enumerate()
                     .filter(|(_, ks)| named && ks.contains(&kind))
                     .fold(0, |m, (i, _)| m | 1 << i);
-                (kind, bits)
+                let general = if general::looks_at(kind) { GENERAL } else { 0 };
+                let comment = if kind.contains("comment") { COMMENT } else { 0 };
+                (kind, bits | general | comment)
             })
             .collect()
     })
