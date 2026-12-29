@@ -117,13 +117,13 @@ def isEven(n: Integer) -> Boolean { n % 2 == 0 }
 
 A file with it is skipped with a `ParseError`. npm-groovy-lint can't read most such files either, but it can some: of 661 `.nf` files in public repositories, 13 don't parse here, and npm-groovy-lint has a parse error for 9 of those and none for 4.
 
-To skip `.nf` files that use typed syntax, name the Groovy source directories explicitly instead of `.`:
+To leave such files out, name the directories to lint instead of the whole project:
 
 ```console
-$ groovyfmt --lint src/main/groovy/
+$ groovyfmt --lint lib/ src/main/groovy/
 ```
 
-There is no `exclude` setting that leaves out single files next to a `.groovylintrc.json`. Alternatively, convert the configuration to a `.groovyfmt.toml` with `--import-codenarc`, which never reads `.nf` files at all. `--import-codenarc` notes which `.nf` files the original configuration governed.
+There is no setting that leaves out single files next to a `.groovylintrc.json`. You can also convert the configuration to a `.groovyfmt.toml` with `--import-codenarc`: no `.nf` file is searched for then, and the result says so when there are any.
 
 ## Changing less
 
