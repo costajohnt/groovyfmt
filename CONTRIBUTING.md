@@ -12,6 +12,15 @@ thing you can send.
 Comment on the issue before you start, so two people don't do the same work. If part of it is unclear, ask
 there. For something larger that has no issue yet, open one first.
 
+## What to expect
+
+- I aim to reply to every issue and pull request within two days. If you've waited a week, comment on it. A
+  reminder is welcome.
+- A review says what has to change before merging. I may fix small leftovers myself afterwards.
+- If I can't take a change, I'll tell you why.
+- AI tools are fine, and I use them too. Read and run the change yourself first, and say what you tested.
+- Release notes credit the people whose changes are in them.
+
 ## Reporting a bug
 
 Open an [issue](https://github.com/costajohnt/groovyfmt/issues/new/choose) with the smallest Groovy source
