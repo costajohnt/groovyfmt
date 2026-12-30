@@ -164,7 +164,7 @@ Coding agents editing a Jenkinsfile have no compiler to catch a broken file. `gr
 
 ## Contributing
 
-See [Development](https://github.com/costajohnt/groovyfmt/blob/main/docs/development.md) for tests, the corpus workflow, grammar changes and releases.
+[CONTRIBUTING.md](https://github.com/costajohnt/groovyfmt/blob/main/CONTRIBUTING.md) has the setup and how to pick something to work on. Issues labelled [good first issue](https://github.com/costajohnt/groovyfmt/labels/good%20first%20issue) are a good start. [Development](https://github.com/costajohnt/groovyfmt/blob/main/docs/development.md) covers the corpus workflow, grammar changes and releases.
 
 ## License
 
