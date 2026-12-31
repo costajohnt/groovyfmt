@@ -517,7 +517,12 @@ pub(super) const RUNS_CLOSURE_NOW: &[&str] = &[
 /// lists, which a script often hands to a closure under another name (#473). Built once per file,
 /// on the first change found.
 pub(super) fn concurrent_names(src: &str) -> Option<HashSet<&str>> {
-    let jenkins = ["ExtensionList", "DescribableList", "AgentProtocol"];
+    let jenkins = [
+        "ExtensionList",
+        "DescribableList",
+        "AgentProtocol",
+        "AbstractFolder",
+    ];
     if jenkins.iter().any(|name| src.contains(name)) {
         return None;
     }
@@ -533,8 +538,9 @@ pub(super) fn concurrent_names(src: &str) -> Option<HashSet<&str>> {
 }
 
 /// Properties of Jenkins' folders, jobs and nodes that are a `DescribableList`, which copies
-/// itself on a change.
+/// itself on a change. The `properties` of any other object are a new Map at each call.
 const JENKINS_LISTS: &[&str] = &[
+    "properties",
     "healthMetrics",
     "buildersList",
     "publishersList",

@@ -1056,6 +1056,8 @@ mod tests {
         for src in [
             "def p = AgentProtocol.all()\np.each { x -> p.remove(x) }\n",
             "def f = { l -> l.each { l.remove(it) } }\nf(j.getExtensionList(RootAction))\n",
+            "for (p in f.properties) { if (p) { f.properties.remove(p) } }\n",
+            "j.getAllItems(AbstractFolder).each { f ->\n  def ps = f.getProperties()\n  for (p in ps) { ps.remove(p.descriptor) }\n}\n",
         ] {
             assert!(rules(src, "ModifiedWhileIterating").is_empty(), "{src}");
         }
