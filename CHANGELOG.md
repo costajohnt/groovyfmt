@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- UnusedPrivateMethod and UnusedPrivateField no longer report a member of a Hubitat library, or of an app or driver with `#include`, that another file of the project uses.
+- `--lint --fix` makes the IfStatementCouldBeTernary fix at the end of a run of `if`s that CouldBeSwitchStatement reports. It was tried and refused in every round, which took up to 19 seconds in a file of 1 MB.
 - A `build` directory in a project that only Maven builds is searched, as Maven's output is in `target`. The project must have a `.gitignore` that names no `build`.
 - For an unknown rule, `--explain` suggests a close match or points to `--rules` instead of printing every rule name. Thanks to @sahinlokman (#488).
 

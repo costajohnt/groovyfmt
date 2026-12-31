@@ -412,6 +412,8 @@ Only a file that names the member's class counts (or its bean name, `fooService`
 
 A method at the top level of a `.gradle` script is also a method of its project, which another build script can call as `rootProject.f()`, `project(':a').f()`, `parent.f()`, or bare from a subproject. So it counts as used when any other `.gradle` script of the project has its name anywhere outside comments and prose strings.
 
+Hubitat makes one script of an app or driver and each library it names in an `#include`. So in a file with an `#include` or a `library(name: .., namespace: ..)`, a top-level member counts as used when any other file of the project has its name so, and outside a project it is not reported.
+
 The project is the nearest directory at or above the file holding `.git` or a config file, whatever files are named on the command line; with neither, the nearest holding `settings.gradle` or `settings.gradle.kts`. So `--lint .`, `--lint src/A.groovy`, pre-commit, `--changed-since` and the LSP give the same answer.
 
 - Its files are found as a directory walk finds them. Skipped and `exclude`d directories are left out and symlinks are not followed.

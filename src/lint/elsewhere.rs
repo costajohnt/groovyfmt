@@ -403,6 +403,7 @@ impl Projects {
             return;
         }
         let file = config::normalize(&std::env::current_dir().unwrap_or_default().join(path));
+        let joined = is_joined_on_hubitat(src);
         // a Gradle build outside git and with no config is still one build (#237)
         let Some(root) = root_of(&file).or_else(|| {
             file.ancestors()
@@ -414,6 +415,8 @@ impl Projects {
                 })
                 .map(Path::to_path_buf)
         }) else {
+            // the files it is joined with are not known
+            vs.retain(|v| !(joined && v.owner.is_none() && RULES.contains(&v.rule)));
             return;
         };
         let cell = cell(&self.cache, &root);
@@ -455,6 +458,7 @@ impl Projects {
                 && !names.iter().any(|n| {
                     idx.used_elsewhere(n, kinds, owner, me)
                         || (build_script && idx.used_in_build_script(n, kinds | BARE, me))
+                        || (joined && v.owner.is_none() && idx.used_in_another(n, me))
                 })
         });
     }
@@ -665,6 +669,11 @@ impl Index {
             .any(|&(f, k)| k & kinds != 0 && Some(f) != me && names_owner(f))
     }
 
+    /// Whether `name` appears in any way in a file other than `me`.
+    fn used_in_another(&self, name: &str, me: Option<u32>) -> bool {
+        self.uses(name).iter().any(|&(f, _)| Some(f) != me)
+    }
+
     /// Whether `name` appears in one of the ways in `kinds` in a `.gradle` script other
     /// than `me`, whatever it names.
     fn used_in_build_script(&self, name: &str, kinds: u8, me: Option<u32>) -> bool {
@@ -677,6 +686,18 @@ impl Index {
                     .is_some_and(|p| p.extension().is_some_and(|e| e == "gradle"))
         })
     }
+}
+
+/// Whether Hubitat makes one script of this file and others: an app or driver that has
+/// `#include ns.Library`, or such a library, which starts with `library(name: .., namespace: ..)`.
+/// Its private members can be used in each of the others.
+fn is_joined_on_hubitat(src: &str) -> bool {
+    let library = |l: &str| {
+        l.strip_prefix("library")
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    };
+    src.lines().any(|l| l.starts_with("#include "))
+        || (src.contains("namespace") && src.lines().any(library))
 }
 
 /// The Groovy files under `dir` as a directory walk takes them: never through a symlink,
