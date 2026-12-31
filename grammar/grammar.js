@@ -765,7 +765,8 @@ module.exports = grammar({
           $.safe_navigation_expression,
           $.spread_dot_expression,
         )),
-        field('argument', $._command_trailing_argument),
+        // A spread one too (Groovy 3 and 4): `foo *args, 'x'`; alone, `foo *args` multiplies.
+        field('argument', choice($._command_trailing_argument, $.spread_arguments)),
         repeat1($._command_later_argument),
       ),
       // A parenthesized receiver: `((int) 1 / 2) 1, 2` is
@@ -1549,7 +1550,7 @@ module.exports = grammar({
     // method rather than a `def f` variable followed by `(…) { … }`.
     //
     // Groovy also takes modifiers or type parameters after `def`
-    // (`def static foo()`, `def <T> T foo()`) and a bodiless method with
+    // (`def static foo()`, `def <T> T foo()`, `def static <T> T foo()`) and a bodiless method with
     // modifiers but no return type (`abstract setVersion(v)`).
     //
     // A modifier stands in for `def` before a quoted name, as in a Spock
@@ -1573,6 +1574,7 @@ module.exports = grammar({
           ),
           seq(
             'def',
+            repeat($._modifier),
             field('type_parameters', $.method_type_parameters),
             field('return_type', $._type),
             methodNameToBody($),
@@ -3682,6 +3684,8 @@ module.exports = grammar({
           $.labeled_statement,
           // `${-> x; return y}`
           $.return_statement,
+          // `${-> throw new E()}`
+          $.throw_statement,
           ';',
           lineBreak($),
         )),
