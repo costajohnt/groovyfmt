@@ -647,9 +647,10 @@ pub fn skipped_dir(path: &Path) -> Option<&'static str> {
 }
 
 /// Whether `build`, where a build's output would be, is a directory of sources: it holds a
-/// Groovy file itself, where Gradle makes only directories, and it is in a git repository whose
-/// `.gitignore` files leave no `build` out, as nearly every one does that has output there. A
-/// repository without a `.gitignore` says nothing about it.
+/// Groovy file itself, where Gradle makes only directories, or only Maven builds the project,
+/// whose output is in `target`. And it is in a git repository whose `.gitignore` files leave no
+/// `build` out, as nearly every one does that has output there. A repository without a
+/// `.gitignore` says nothing about it.
 fn holds_sources(build: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(build) else {
         return false;
@@ -657,11 +658,13 @@ fn holds_sources(build: &Path) -> bool {
     let mut files = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
-    if !files.any(|e| is_walked_file(&e.path())) {
-        return false;
-    }
+    let own_file = files.any(|e| is_walked_file(&e.path()));
     let mut told = false;
     for dir in build.ancestors().skip(1) {
+        // a Gradle build further up can have this Maven project as a subproject
+        if !own_file && GRADLE_FILES.iter().any(|f| dir.join(f).is_file()) {
+            return false;
+        }
         match ignores_build(&dir.join(".gitignore")) {
             Some(true) => return false,
             Some(false) => told = true,
@@ -722,6 +725,9 @@ const BUILD_FILES: &[&str] = &[
     "settings.gradle.kts",
     "pom.xml",
 ];
+
+/// Those of `BUILD_FILES` that are Gradle's.
+const GRADLE_FILES: &[&str] = BUILD_FILES.split_at(4).0;
 
 /// The memory this thread holds, for the tests that bound it.
 #[cfg(test)]
