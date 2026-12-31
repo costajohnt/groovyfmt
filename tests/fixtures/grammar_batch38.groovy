@@ -1,20 +1,25 @@
-// Forms from issue 480: a local variable with a modifier, a type and no value.
-private String a
-static List<String> b, c = []
-
-def f(x) {
-    private String d
-    d = x
-    private final A.B e // a comment
-    public String[] g
-    x.each {
-        protected Map<String, List> h
-        h = it
-    }
-    private static int i, j = 1,
-        k
-    private String l() { }
-    return d
+// a spread first argument of a call without parentheses
+def f(args, more) {
+    foo *args,'x'
+    a.b  *args, *more
+    foo *args ,
+        'x',  y: 1
+    if (args) foo *args, 'x'
+    else foo *more, 'y'
+    more.each { foo *args, it }
+    foo * args
+    foo *[1,2], 3
 }
 
-private String m() { }
+class A {
+    def static <T>  T one(T t) { t }
+    def private static <T,U> Map<T, U> two(T t,U u) {
+        [(t): u]
+    }
+}
+
+def static <T extends Number> T three(T t) {
+    "${-> throw new IllegalStateException('a') }"
+    "a${ throw t }b"
+    t
+}
