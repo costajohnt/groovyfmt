@@ -4330,6 +4330,32 @@ fn private_members_used_from_another_file_are_not_reported() {
     }
 }
 
+/// Hubitat makes one script of an app and the libraries it includes.
+#[test]
+fn private_methods_of_a_hubitat_library_used_in_another_file_are_not_reported() {
+    let lib = "library(name: 'Lib', namespace: 'me', author: 'x')\nprivate def inApp() { 1 }\nprivate def inLib() { 1 }\nprivate def never() { 1 }\nclass C { private def helper() { 1 } }\n";
+    let app = "#include me.Lib\ndefinition(name: 'App', namespace: 'me')\nprivate def fromLib() { 1 }\nprivate def unused() { 1 }\ndef f(x) { inApp() + x.helper() }\n";
+    let other = "library (\n  name: 'Other',\n  namespace: 'me'\n)\ndef g() { [run: this.&inLib, x: fromLib()] }\n";
+    let d = project(
+        "hubitatlibrary",
+        &[
+            ("libraries/my-lib.groovy", lib),
+            ("libraries/other-lib.groovy", other),
+            ("my-app.groovy", app),
+        ],
+    );
+    let found = [
+        "libraries/my-lib.groovy:4: never",
+        "libraries/my-lib.groovy:5: helper",
+        "my-app.groovy:4: unused",
+    ];
+    assert_eq!(unused_private(&run(&d.0, &["--lint", "."], None)), found);
+    // outside a project nothing tells what else is in the script
+    std::fs::remove_dir_all(d.0.join(".git")).unwrap();
+    let o = run(&d.0, &["--lint", "."], None);
+    assert_eq!(unused_private(&o), ["libraries/my-lib.groovy:5: helper"]);
+}
+
 /// #237: a build script's top-level methods are the project's, so another build script
 /// calls them as `rootProject.f()`, `project(':a').f()`, `parent.f()` or bare (AnExplorer).
 #[test]

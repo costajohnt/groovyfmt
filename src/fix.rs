@@ -534,7 +534,10 @@ fn check(
         // an import is no longer unused once `a.b.C` is written `C`, and `a.b.C` needs its package
         // once the import is gone
         let gone = ["UnusedImport", "UnnecessaryPackageReference"];
-        for w in want.into_iter().filter(|w| !gone.contains(&w.0)) {
+        // two `if`s are left of the three that could be a `switch`
+        let fewer_ifs = calls.contains(&"IfStatementCouldBeTernary");
+        let gone = |r: &str| gone.contains(&r) || (fewer_ifs && r == "CouldBeSwitchStatement");
+        for w in want.into_iter().filter(|w| !gone(w.0)) {
             while fixable.next_if(|f| *f < w).is_some() {}
             if fixable.next_if(|f| *f == w).is_none() {
                 return Err("other lint violations would change");
@@ -1969,6 +1972,19 @@ d = ''
         assert_eq!(dropped, Some("the fixed file would not parse"));
         // the whole set, two halves per level down to each bad edit, then the rest: 36
         assert!(checks <= 50, "{checks} checks");
+    }
+
+    #[test]
+    fn the_last_if_of_a_possible_switch() {
+        let src = "def f(k) {\n  if (k == 1) { return 2 }\n  if (k == 3) { return 4 }\n  if (k == 5) { return 6 }\n  return 7\n}\n";
+        let cfg = "[lint]\nextends = []\nIfStatementCouldBeTernary = true\nCouldBeSwitchStatement = true\n";
+        let cfg = crate::config::Config::parse(cfg).unwrap();
+        let cx = Context::new(|_| None).for_config(&cfg);
+        let wanted = |v: &Violation, _: &str| v.rule == "IfStatementCouldBeTernary";
+        let Fix::Fixed(out, _) = fix(Path::new("A.groovy"), src, None, &cx, wanted) else {
+            panic!("not fixed")
+        };
+        assert!(out.ends_with("  return k == 5 ? 6 : 7\n}\n"), "{out}");
     }
 
     #[test]
