@@ -15,7 +15,8 @@
 //! Scripted pipelines (`node { }`) are never checked.
 
 use super::ast::{
-    Call, Lazy, Source, call, first_named, is_comment, operator, statements, unparen, variables,
+    Call, Lazy, Source, call, first_named, is_comment, only_named, operator, statements, unparen,
+    variables,
 };
 use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
@@ -28,7 +29,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "JenkinsMissingSection",
         default: true,
-        description: "pipeline without agent or stages, stages without a stage, a stage with none of steps, stages, parallel, matrix",
+        description: "pipeline without agent or stages, stages without a stage, a stage with none of steps, stages, parallel, matrix, a section without its block",
         why: "A declarative pipeline needs `agent` and `stages`, each `stages` needs a stage, and each stage needs `steps`, `stages`, `parallel` or `matrix`; Jenkins rejects the file when the build starts, after the push.",
         bad: "pipeline {\n    stages {\n        stage('Build') {\n            steps {\n                sh 'make'\n            }\n        }\n    }\n}",
         good: "pipeline {\n    agent any\n    stages {\n        stage('Build') {\n            steps {\n                sh 'make'\n            }\n        }\n    }\n}",
@@ -64,7 +65,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "JenkinsScriptRequired",
         default: true,
-        description: "if, for, while, try, switch, def or an assignment directly in steps without script { }",
+        description: "if, for, while, try, switch, def, return, an assignment or a method call on an object directly in steps without script { }",
         why: "`steps` takes steps only: `if`, loops, `try`, `def` and assignments must be wrapped in `script { }`, or the build fails to start.",
         bad: "pipeline {\n    agent any\n    stages {\n        stage('Deploy') {\n            steps {\n                if (env.BRANCH_NAME == 'main') {\n                    sh 'make deploy'\n                }\n            }\n        }\n    }\n}",
         good: "pipeline {\n    agent any\n    stages {\n        stage('Deploy') {\n            steps {\n                script {\n                    if (env.BRANCH_NAME == 'main') {\n                        sh 'make deploy'\n                    }\n                }\n            }\n        }\n    }\n}",
@@ -286,11 +287,21 @@ pub(super) fn check(path: &Path, src: &str, source: &Lazy, root: Node, v: &mut V
         !n.kind().contains("comment")
             && !matches!(n.kind(), "import_declaration" | "package_declaration")
     });
+    let mut found = false;
     if named {
-        top.filter(|n| n.kind() == "pipeline_statement")
-            .for_each(|p| pipeline(source, p, v));
+        for n in top {
+            if n.kind() == "pipeline_statement" {
+                another(n, found, v);
+                pipeline(source, n, v);
+                found = true;
+            } else {
+                in_node(source, n, v);
+            }
+        }
     } else if let Some(p) = top.next().filter(|n| n.kind() == "pipeline_statement") {
         pipeline(source, p, v);
+        top.filter(|n| n.kind() == "pipeline_statement")
+            .for_each(|n| another(n, true, v));
     }
     if named || !library_step(path) {
         return;
@@ -305,6 +316,45 @@ pub(super) fn check(path: &Path, src: &str, source: &Lazy, root: Node, v: &mut V
             step_pipelines(source, body, 0, v);
         }
     }
+}
+
+/// Reports a second `pipeline { }` at the top level of a file.
+fn another(p: Node, found: bool, v: &mut Vec<Violation>) {
+    if found {
+        v.push(at(
+            p,
+            "JenkinsConflictingSections",
+            "A Jenkinsfile holds one pipeline { }, and this is another; merge them or move it to a file of its own".into(),
+        ));
+    }
+}
+
+/// Reports a `pipeline { }` directly in a `node { }`, the start of a scripted pipeline.
+fn in_node(src: &Source, n: Node, v: &mut Vec<Violation>) {
+    let Some(body) = call(n, src)
+        .filter(|c| c.name == "node")
+        .and_then(|c| c.body)
+    else {
+        return;
+    };
+    for p in statements(body, src) {
+        if p.kind() == "pipeline_statement" {
+            v.push(at(
+                p,
+                "JenkinsUnknownSection",
+                "pipeline { } goes at the top level of a Jenkinsfile, not in node { }; its agent section picks the node".into(),
+            ));
+        }
+    }
+}
+
+/// Whether `c` is a name alone, without parentheses, arguments or a block: `timestamps`.
+fn is_bare(c: &Call) -> bool {
+    c.args.is_empty()
+        && c.body.is_none()
+        && c.node
+            .named_child(0)
+            .is_some_and(|x| x.kind() == "identifier")
 }
 
 /// The pipelines in a `call` method's body, directly or in the branches of an `if`, the way a
@@ -481,6 +531,14 @@ fn children(
         return;
     }
     for c in secs {
+        if c.body.is_none() && !matches!(c.name, "agent" | "failFast") {
+            v.push(at(
+                c.node,
+                "JenkinsMissingSection",
+                format!("`{n}` needs a block: {n} {{ ... }}", n = c.name),
+            ));
+            continue;
+        }
         // the validator rejects these when empty
         if matches!(
             c.name,
@@ -490,6 +548,7 @@ fn children(
                 | "environment"
                 | "options"
                 | "parameters"
+                | "tools"
                 | "triggers"
                 | "libraries"
         ) && c.body.is_some_and(|b| statements(b, src).is_empty())
@@ -515,8 +574,18 @@ fn children(
             "post" => {
                 if let Some(b) = c.body {
                     for cond in sections(src, b, POST, "post { }", v) {
-                        if let Some(b) = cond.body {
-                            steps(src, b, depth + 1, v);
+                        match cond.body {
+                            Some(b) if !statements(b, src).is_empty() => {
+                                steps(src, b, depth + 1, v);
+                            }
+                            _ => v.push(at(
+                                cond.node,
+                                "JenkinsMissingSection",
+                                format!(
+                                    "`{}` in post {{ }} needs a block with at least one step",
+                                    cond.name
+                                ),
+                            )),
                         }
                     }
                 }
@@ -564,6 +633,12 @@ fn children(
             "triggers" => {
                 if let Some(b) = c.body {
                     duplicate_names(src, b, "triggers", v);
+                    entries(src, b, "triggers", v);
+                }
+            }
+            "parameters" => {
+                if let Some(b) = c.body {
+                    entries(src, b, "parameters", v);
                 }
             }
             "tools" => {
@@ -670,7 +745,21 @@ fn stage(
             None
         }
     };
-    let body = c.body?;
+    if let [_, more, ..] = c.args[..] {
+        v.push(at(
+            more,
+            "JenkinsStageName",
+            "A stage takes one name and a block".into(),
+        ));
+    }
+    let Some(body) = c.body else {
+        v.push(at(
+            c.node,
+            "JenkinsMissingSection",
+            "`stage` needs a block: stage('Build') { steps { ... } }".into(),
+        ));
+        return name;
+    };
     let secs = sections(src, body, STAGE, "stage { }", v);
     let runs: Vec<&Call> = secs.iter().filter(|s| RUNS.contains(&s.name)).collect();
     let label = name
@@ -734,6 +823,14 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     }
     let all = statements(body, src);
     for &s in &all {
+        if s.kind() == "pipeline_statement" {
+            v.push(at(
+                s,
+                "JenkinsUnknownSection",
+                "pipeline { } goes at the top level of a Jenkinsfile, not in steps".into(),
+            ));
+            continue;
+        }
         // steps the validator blocks in steps (BlockedStepsAndMethodCalls)
         let blocked = match call(s, src).map(|c| c.name) {
             Some("stage") => "a stage goes in stages { }, not in steps",
@@ -745,6 +842,14 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
             }
             _ => "",
         };
+        if call(s, src).is_some_and(|c| c.name == "script" && c.body.is_none()) {
+            v.push(at(
+                s,
+                "JenkinsMissingSection",
+                "`script` needs a block: script { ... }".into(),
+            ));
+            continue;
+        }
         if !blocked.is_empty() {
             v.push(at(s, "JenkinsUnknownSection", blocked.into()));
             continue;
@@ -763,6 +868,10 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
             "while_statement" | "do_while_statement" => "while",
             "try_statement" => "try",
             "local_variable_declaration" => "a variable declaration",
+            "return_statement" => "return",
+            "throw_statement" => "throw",
+            "assert_statement" => "assert",
+            _ if on_an_object(s, src) => "a method call on an object",
             "expression_statement" => match s.named_child(0).map(|e| e.kind()) {
                 Some("assignment_expression") => "an assignment",
                 Some("switch_expression") => "switch",
@@ -781,11 +890,37 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
+/// Whether the statement `s` calls a method on something: `log.info('x')`, `log.info 'x'`.
+fn on_an_object(s: Node, src: &Source) -> bool {
+    let called = match s.kind() {
+        "command_chain" => s.child_by_field_name("receiver"),
+        "expression_statement" => s
+            .named_child(0)
+            .filter(|e| e.kind() == "method_invocation")
+            .and_then(|e| e.child_by_field_name("function")),
+        _ => None,
+    };
+    call(s, src).is_none_or(|c| c.name.contains('.'))
+        && called.is_some_and(|f| {
+            // `this.('echo') 'x'` is the step `echo`
+            f.kind() == "field_access" && first_named(f).is_some_and(|o| text(o, src) != "this")
+        })
+}
+
 fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     if depth > MAX_DEPTH {
         return;
     }
-    for s in statements(body, src) {
+    let all = statements(body, src);
+    let flag = |s: &Node| call(*s, src).is_some_and(|c| c.name.starts_with("before"));
+    if !all.is_empty() && all.iter().all(flag) {
+        v.push(at(
+            all[0],
+            "JenkinsMissingSection",
+            "This `when` has no condition, which Jenkins rejects; add one or remove it".into(),
+        ));
+    }
+    for s in all {
         let Some(c) = call(s, src) else {
             v.push(at(
                 s,
@@ -830,6 +965,25 @@ fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
             if let Some(b) = c.body {
                 when(src, b, depth + 1, v);
             }
+        } else if is_bare(&c) {
+            v.push(at(
+                s,
+                "JenkinsUnknownWhenCondition",
+                if c.name == "expression" {
+                    "`expression` needs a block: expression { ... }".into()
+                } else {
+                    format!(
+                        "`{n}` alone is only a name; write it as a call, `{n}()`",
+                        n = c.name
+                    )
+                },
+            ));
+        } else if c.body.is_none() && c.name == "expression" {
+            v.push(at(
+                s,
+                "JenkinsUnknownWhenCondition",
+                "`expression` needs a block: expression { ... }".into(),
+            ));
         } else if c.body.is_some() && c.name != "expression" {
             v.push(at(
                 s,
@@ -845,6 +999,7 @@ fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
 fn options(src: &Source, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
     let Some(body) = c.body else { return };
     duplicate_names(src, body, "options", v);
+    entries(src, body, "options", v);
     for s in statements(body, src) {
         let Some(o) = call(s, src) else { continue };
         let msg = match o.name {
@@ -868,7 +1023,11 @@ fn options(src: &Source, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
 
 fn agent(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     let msg = match (c.body, c.args.as_slice()) {
-        (Some(b), _) => {
+        (Some(_), [_, ..]) | (None, [_, _, ..]) => {
+            "agent takes one value: agent any, agent none, or a block such as agent { label 'linux' }"
+                .into()
+        }
+        (Some(b), []) => {
             let s = statements(b, src);
             match s.as_slice() {
                 [] => {
@@ -878,7 +1037,10 @@ fn agent(src: &Source, c: &Call, v: &mut Vec<Violation>) {
                     "`{}` is not an agent type; write agent {{ label '...' }}, agent {{ docker {{ ... }} }} and so on",
                     head(*one, src)
                 ),
-                [_] => return,
+                [one] => match agent_type(src, *one) {
+                    Some(msg) => msg,
+                    None => return,
+                },
                 _ => "agent { } names more than one agent type; it takes exactly one".into(),
             }
         }
@@ -899,6 +1061,51 @@ fn agent(src: &Source, c: &Call, v: &mut Vec<Violation>) {
         _ => return,
     };
     v.push(at(c.node, "JenkinsAgentForm", msg));
+}
+
+/// What is missing from the agent type `s` of an `agent { }`, of the types built in.
+fn agent_type(src: &Source, s: Node) -> Option<String> {
+    let c = call(s, src)?;
+    let need = match c.name {
+        "docker" => "image",
+        "node" | "label" => "label",
+        _ => return None,
+    };
+    let Some(b) = c.body else {
+        return c.args.is_empty().then(|| {
+            format!(
+                "`{n}` needs a value, as in agent {{ {n} '...' }}",
+                n = if c.name == "node" { "label" } else { c.name }
+            )
+        });
+    };
+    let has = statements(b, src)
+        .into_iter()
+        .any(|s| call(s, src).is_none_or(|c| c.name == need));
+    (!has).then(|| {
+        format!(
+            "agent {{ {} {{ }} }} has no `{need}`, which it requires",
+            c.name
+        )
+    })
+}
+
+/// Each statement of `options`, `triggers` and `parameters` is a call.
+fn entries(src: &Source, body: Node, what: &str, v: &mut Vec<Violation>) {
+    for s in statements(body, src) {
+        let msg = match call(s, src) {
+            None => format!(
+                "`{}` doesn't go in {what} {{ }}, which holds only calls",
+                head(s, src)
+            ),
+            Some(c) if is_bare(&c) => format!(
+                "`{n}` alone is only a name; write it as a call, `{n}()`",
+                n = quoted(c.name)
+            ),
+            Some(_) => continue,
+        };
+        v.push(at(s, "JenkinsStatementOutsideSection", msg));
+    }
 }
 
 /// An option or trigger given twice in one block (DuplicateOptionName, DuplicateTriggerName).
@@ -1045,6 +1252,11 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
                     head(value, src),
                     k = quoted(k)
                 )
+            } else if let Some(id) = credentials_id(value, src) {
+                format!(
+                    "credentials() takes the ID as a quoted string, not `{}`; write credentials('my-id') or credentials(\"${{ID}}\")",
+                    head(id, src)
+                )
             } else {
                 continue;
             };
@@ -1086,6 +1298,16 @@ pub(super) fn is_environment_entry(src: &str, tree: &Lazy, d: Node) -> bool {
                 .is_some_and(|p| p.kind() == "pipeline_statement")
                 || call(around).is_some_and(|(name, _)| matches!(name, "stage" | "matrix")))
     })
+}
+
+/// The argument of a `credentials(ID)` that is a name, where the validator wants a string.
+fn credentials_id<'a>(value: Node<'a>, src: &Source) -> Option<Node<'a>> {
+    let f = value
+        .child_by_field_name("function")
+        .filter(|_| value.kind() == "method_invocation")?;
+    let id = only_named(value.child_by_field_name("arguments")?)?;
+    (text(f, src) == "credentials" && matches!(id.kind(), "identifier" | "field_access"))
+        .then_some(id)
 }
 
 fn env_value(n: Node, src: &Source) -> bool {
@@ -1363,6 +1585,140 @@ mod tests {
     post { always { echo 'done' }; notBuilt { echo 'x' } }
 }
 ";
+
+    #[test]
+    fn objects_and_names_outside_script() {
+        for step in [
+            "log.info 'x'",
+            "log.info('x')",
+            "a.b.c()",
+            "return",
+            "throw e",
+            "assert x",
+        ] {
+            assert_eq!(
+                rules(&in_steps(step)),
+                [("JenkinsScriptRequired", 6)],
+                "{step}"
+            );
+            assert_eq!(
+                rules(&in_steps(&format!("script {{ {step} }}"))),
+                [],
+                "{step}"
+            );
+        }
+        assert_eq!(
+            rules(&in_steps(
+                "this.echo('x')\nthis.('echo') 'x'\necho env.A\nsh(x.y())"
+            )),
+            []
+        );
+        let env = |value: &str| {
+            rules(&format!(
+                "pipeline {{\n agent any\n environment {{ A = {value} }}\n stages {{ stage('a') {{ steps {{ echo 'x' }} }} }}\n}}\n"
+            ))
+        };
+        assert_eq!(env("credentials(ID)"), [("JenkinsEnvironmentEntry", 3)]);
+        assert_eq!(env("credentials('id')"), []);
+        assert_eq!(env("credentials(\"${ID}\")"), []);
+        assert_eq!(env("sh(script: x, returnStdout: true)"), []);
+    }
+
+    /// Each is an error to the validator of a Jenkins controller.
+    #[test]
+    fn sections_of_the_wrong_shape() {
+        let with = |section: &str, stage: &str| {
+            rules(&format!(
+                "pipeline {{\n agent any\n{section}\n stages {{\n  stage('a') {{\n{stage}\n  }}\n }}\n}}\n"
+            ))
+        };
+        let ok = "steps { echo 'x' }";
+        for section in [
+            "environment",
+            "tools",
+            "options",
+            "post",
+            "triggers",
+            "parameters",
+        ] {
+            let missing = vec![("JenkinsMissingSection", 3)];
+            assert_eq!(with(&format!("{section} 'x'"), ok), missing, "{section}");
+            assert_eq!(with(&format!("{section} {{ }}"), ok), missing, "{section}");
+        }
+        for (section, rule) in [
+            ("post { always { } }", "JenkinsMissingSection"),
+            ("post { always 'x' }", "JenkinsMissingSection"),
+            ("options { timestamps }", "JenkinsStatementOutsideSection"),
+            ("options { def x = 1 }", "JenkinsStatementOutsideSection"),
+            ("triggers { pollSCM }", "JenkinsStatementOutsideSection"),
+            ("parameters { string }", "JenkinsStatementOutsideSection"),
+        ] {
+            assert_eq!(with(section, ok), [(rule, 3)], "{section}");
+        }
+        for (stage, rule) in [
+            ("steps 'x'", "JenkinsMissingSection"),
+            ("stages 'x'", "JenkinsMissingSection"),
+            ("parallel 'x'", "JenkinsMissingSection"),
+            ("matrix 'x'", "JenkinsMissingSection"),
+            ("when 'x'; steps { echo 'x' }", "JenkinsMissingSection"),
+            ("input 'Go?'; steps { echo 'x' }", "JenkinsMissingSection"),
+            (
+                "when { beforeAgent true }; steps { echo 'x' }",
+                "JenkinsMissingSection",
+            ),
+            (
+                "when { buildingTag }; steps { echo 'x' }",
+                "JenkinsUnknownWhenCondition",
+            ),
+            (
+                "when { expression 'x' }; steps { echo 'x' }",
+                "JenkinsUnknownWhenCondition",
+            ),
+            ("steps { script 'x' }", "JenkinsMissingSection"),
+            ("steps { pipeline { agent any } }", "JenkinsUnknownSection"),
+            ("agent { label }; steps { echo 'x' }", "JenkinsAgentForm"),
+            (
+                "agent { docker { label 'x' } }; steps { echo 'x' }",
+                "JenkinsAgentForm",
+            ),
+            (
+                "agent { node { customWorkspace '/w' } }; steps { echo 'x' }",
+                "JenkinsAgentForm",
+            ),
+            (
+                "agent('x') { label 'y' }; steps { echo 'x' }",
+                "JenkinsAgentForm",
+            ),
+        ] {
+            assert_eq!(with("", stage), [(rule, 6)], "{stage}");
+        }
+        for stage in [
+            "agent { docker 'x' }; steps { echo 'x' }",
+            "agent { docker { image 'x'; label 'y' } }; steps { script { f() } }",
+            "agent { node { label 'x' } }; when { buildingTag(); beforeAgent true }; steps { echo 'x' }",
+            "agent { dockerfile true }; steps { echo 'x' }",
+        ] {
+            assert_eq!(
+                with("options { timestamps(); retry 2 }", stage),
+                [],
+                "{stage}"
+            );
+        }
+        let one = "pipeline {\n agent any\n stages { stage('a') { steps { echo 'x' } } }\n}\n";
+        assert_eq!(rules(&one.repeat(2)), [("JenkinsConflictingSections", 5)]);
+        let node = format!("node {{\n{one}}}\n");
+        assert_eq!(rules(&node), [("JenkinsUnknownSection", 2)]);
+        assert_eq!(
+            rules(
+                "pipeline {\n agent any, none\n stages {\n  stage('a')\n  stage('b', 'c') { steps { echo 'x' } }\n }\n}\n"
+            ),
+            [
+                ("JenkinsAgentForm", 2),
+                ("JenkinsMissingSection", 4),
+                ("JenkinsStageName", 5)
+            ]
+        );
+    }
 
     #[test]
     fn valid_pipeline_is_clean() {

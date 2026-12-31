@@ -5,6 +5,7 @@
 ### Added
 
 - AssertMessageAsCondition, on by default: `assert 'marge', person.name` checks nothing, as the part before the comma is the condition and a text is always true. It is what is left of an `assertEquals` turned into an `assert` by hand.
+- The Jenkins rules report more of what a Jenkins controller rejects: sections, stages and `script` without a block, an empty `post` condition or `tools`, `timestamps` for `timestamps()`, a `when` with only `beforeAgent`, `docker` without an `image`, `agent` with two values, a second `pipeline { }` or one in `steps` or `node { }`, `log.info 'x'`, `return`, `throw` or `assert` in `steps`, and `credentials(ID)`.
 
 ### Fixed
 
