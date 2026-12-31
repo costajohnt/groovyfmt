@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 418 rules, 88 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 419 rules, 89 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -1152,6 +1152,7 @@ The section lists follow the [syntax reference](https://www.jenkins.io/doc/book/
 | JenkinsInputSection | on | a stage's `input { }` without `message`, with a field other than `message`, `id`, `ok`, `submitter`, `submitterParameter` and `parameters`, or with a field twice or without exactly one value |
 | JenkinsEnvironmentEntry | on | an `environment` line that isn't `KEY = value` (a declaration with a value, `def KEY = 'v'` or `String KEY = 'v'`, counts as one, as Declarative reads it), a key that isn't letters, digits and `_` (not starting with a digit) or is set twice, and a value that isn't a quoted string, a literal, a method call or literals joined with `+` (`FOO = params.BAR` is rejected; `FOO = "${params.BAR}"` is not), or that is `credentials(ID)` with a name for a string |
 | JenkinsDuplicateOption | on | the same option twice in one `options`, or the same trigger twice in one `triggers` |
+| JenkinsArguments | on | arguments that Jenkins rejects: a word left over after a step's (`sh "find -name "${n}""`, where a quote ends the string too early), one given twice, `${NAME}` without quotes, a `parallel` branch without a block, a missing or unknown one of a `when` condition (`branch patern: 'a'`), and `failFast` or `beforeAgent` with something other than `true` or `false` |
 | JenkinsToolVersion | on | a `tools` line that isn't a tool type with exactly one installation name (`maven` alone, or two names) |
 | JenkinsEnvBooleanComparison | on | `env.NAME == true` or `env.NAME != false` (either boolean, either side) in any file, scripted pipelines and library code included: Jenkins keeps environment variables as strings, so `==` is always false and `!=` always true. Not in a file that declares its own `env`: a variable, field, method, closure or catch parameter, loop variable, or a script binding `env = ...` |
 
