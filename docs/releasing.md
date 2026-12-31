@@ -71,7 +71,7 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=$PWD/scripts/wine-run.sh cargo test --
 
 1. The repository public. The plugin downloads release assets, and once published anyone can apply it; while the repository is private, only users with a token can.
 2. A Gradle Plugin Portal account (https://plugins.gradle.org, sign in with GitHub as `costajohnt`). Sign in with the GitHub account: an `io.github.costajohnt.*` id is approved automatically when the account is linked to that GitHub user, and goes to manual review otherwise. Done: the id was approved on the second submission, after the first was rejected for missing documentation (the plugin's `README.md` answers that).
-3. An API key: on the portal, your profile, API Keys. Store the two values as repository secrets: `gh secret set GRADLE_PUBLISH_KEY --repo costajohnt/groovyfmt` and `gh secret set GRADLE_PUBLISH_SECRET --repo costajohnt/groovyfmt` (each prompts for the value).
+3. An API key: on the portal, your profile, API Keys. Store the two values as secrets of the `release` environment, not of the repository: `gh secret set GRADLE_PUBLISH_KEY --env release --repo costajohnt/groovyfmt` and `gh secret set GRADLE_PUBLISH_SECRET --env release --repo costajohnt/groovyfmt` (each prompts for the value).
 4. `gh variable set PUBLISH_GRADLE_PLUGIN --body true --repo costajohnt/groovyfmt`.
 
 The portal refuses a version it already has, so a rerun of an already published version fails at `publishPlugins`. To publish by hand instead: `cd gradle-plugin && GRADLE_PUBLISH_KEY=... GRADLE_PUBLISH_SECRET=... ./gradlew publishPlugins` from the tagged commit (`--validate-only` checks everything without uploading).
