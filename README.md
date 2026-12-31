@@ -123,7 +123,7 @@ Without one, a project's `.groovylintrc.json` or `.groovylintrc.yml` (npm-groovy
 
 ## Linting
 
-417 rules, 87 on by default (`groovyfmt --rules`).
+418 rules, 88 on by default (`groovyfmt --rules`).
 - General rules follow [CodeNarc](https://codenarc.org/) names. `groovyfmt --import-codenarc <config>` converts a CodeNarc or npm-groovy-lint config.
 - Jenkinsfile, Gradle and Spock rules catch mistakes that otherwise surface only when a build runs, such as Gradle 9 and Groovy 4 removals.
 - `// groovyfmt-ignore` or `@SuppressWarnings` suppress a report; `--write-baseline` lets you adopt lint gradually.

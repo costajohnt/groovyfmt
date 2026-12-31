@@ -2592,7 +2592,7 @@ fn a_build_directory_with_scripts_of_its_own_is_source() {
     d.write("p/build/pipeline.groovy", UGLY);
     d.write("p/build/common/Step.groovy", UGLY);
     // output, which has only directories
-    d.write("q/pom.xml", "");
+    d.write("q/build.gradle", "");
     d.write("q/build/tmp/T.groovy", UGLY);
     let found = "p/build/common/Step.groovy\np/build/pipeline.groovy\n";
     assert_eq!(stdout(&run(&d.0, &["--check"], None)), found);
@@ -2626,6 +2626,33 @@ fn a_build_directory_with_scripts_of_its_own_is_source() {
     d.write(".gitignore", "");
     std::fs::remove_dir_all(d.0.join(".git")).unwrap();
     assert_eq!(stdout(&run(&d.0, &["--check"], None)), "");
+}
+
+#[test]
+fn a_build_directory_in_a_maven_project_is_source() {
+    // Maven's output is in `target`: hibernate-validator keeps its build tools in `build`
+    let d = Dir::new("mavenbuild");
+    d.write(".git/HEAD", "");
+    d.write(".gitignore", "target/\n");
+    d.write("pom.xml", "");
+    d.write("build/config/tools/T.groovy", UGLY);
+    d.write("m/pom.xml", "");
+    d.write("m/build/tools/T.groovy", UGLY);
+    d.write("m/target/tools/T.groovy", UGLY);
+    let check = || stdout(&run(&d.0, &["--check"], None));
+    assert_eq!(
+        check(),
+        "build/config/tools/T.groovy\nm/build/tools/T.groovy\n"
+    );
+    // Gradle builds it too, there or further up
+    d.write("m/build.gradle.kts", "");
+    assert_eq!(check(), "build/config/tools/T.groovy\n");
+    d.write("settings.gradle", "");
+    assert_eq!(check(), "");
+    std::fs::remove_file(d.0.join("settings.gradle")).unwrap();
+    // the project ignores a `build`
+    d.write(".gitignore", "target/\nbuild/\n");
+    assert_eq!(check(), "");
 }
 
 #[test]

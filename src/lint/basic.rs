@@ -14,9 +14,9 @@ use super::ast::{Lazy, first_named, is_method, types_around};
 use super::{Rule, Violation, at, is_empty_block, quoted};
 use crate::text;
 use conditions::{
-    bitwise_condition, broken_null_check, broken_oddness, case_converted, constant_equals,
-    constant_ternary, constant_truth, contradictory, double_negative, env_boolean, if_chain,
-    in_not, instanceof_not, size_check, two_constants,
+    assert_message_as_condition, bitwise_condition, broken_null_check, broken_oddness,
+    case_converted, constant_equals, constant_ternary, constant_truth, contradictory,
+    double_negative, env_boolean, if_chain, in_not, instanceof_not, size_check, two_constants,
 };
 use equality::{equals_and_hash_code, method};
 use exceptions::{
@@ -141,6 +141,15 @@ pub(super) const RULES: &[Rule] = &[
         why: "`assert true` always passes and checks nothing; `assert null` always fails. Assert the condition that should hold.",
         bad: "assert true",
         good: "assert result.ok",
+        fixable: false,
+    },
+    Rule {
+        name: "AssertMessageAsCondition",
+        default: true,
+        description: "`assert 'a', x.name`: a string or number is the condition and the value to check is only the message",
+        why: "This is an `assertEquals('a', x.name)` turned into an `assert` by hand. Groovy asserts the part before the comma, here a constant, so the outcome doesn't depend on `x.name`.",
+        bad: "assert 'marge', person.name",
+        good: "assert person.name == 'marge'",
         fixable: false,
     },
     Rule {
@@ -594,6 +603,7 @@ pub(super) fn check<'a>(
             "membership_expression" => in_not(src, n, v),
             "field_declaration" => random_field(src, n, v),
             "assert_statement" => {
+                assert_message_as_condition(n, v);
                 if first_named(n).is_some_and(|c| constant_truth(src, c)) {
                     v.push(at(
                         n,
@@ -938,6 +948,15 @@ mod tests {
         let src = "def a = true ? 1 : 2\ndef b = 'x' ?: 2\ndef c = [:] ? 1 : 2\ndef d = Boolean.TRUE ? 1 : 2\ndef e = x ? 1 : 2\ndef f = [*xs] ? 1 : 2\ndef g = \"${x}\" ?: 2\nassert true\nassert x\nassert null, 'm'\n";
         assert_eq!(rules(src, "ConstantTernaryExpression"), vec![1, 2, 3, 4]);
         assert_eq!(rules(src, "ConstantAssertExpression"), vec![8, 10]);
+    }
+
+    #[test]
+    fn assert_with_the_value_as_message() {
+        let src = "assert 'marge', x.person\nassert /* c */ \"a\", /* c */ f(1)\nassert 5, xs.size()\nassert 0, n\nassert 'a' : b.name\n";
+        assert_eq!(rules(src, "AssertMessageAsCondition"), vec![1, 2, 3, 4, 5]);
+        // no value to check, a text as message, or a condition that isn't constant
+        let src = "assert 'a'\nassert 'todo', 'write this test'\nassert 1, \"at ${x}\"\nassert 'a', 'b' + c\nassert false, x.message\nassert true, x\nassert null, x\nassert \"${a}\", b\nassert a, b\nassert 'a' == b, c\nassert '', 'x' + 1\n";
+        assert!(rules(src, "AssertMessageAsCondition").is_empty());
     }
 
     #[test]

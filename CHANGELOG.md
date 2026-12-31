@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- AssertMessageAsCondition, on by default: `assert 'marge', person.name` checks nothing, as the part before the comma is the condition and a text is always true. It is what is left of an `assertEquals` turned into an `assert` by hand.
+
 ### Fixed
 
+- A `build` directory in a project that only Maven builds is searched, as Maven's output is in `target`. The project must have a `.gitignore` that names no `build`.
 - For an unknown rule, `--explain` suggests a close match or points to `--rules` instead of printing every rule name. Thanks to @sahinlokman (#488).
 
 ## 0.36.3 (2026-12-31)

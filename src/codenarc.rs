@@ -2173,6 +2173,7 @@ mod tests {
                         | "StringFormatArguments"
                         | "ModifiedWhileIterating"
                         | "DuplicateCondition"
+                        | "AssertMessageAsCondition"
                 );
             assert_eq!(known(r.name), !ours, "{}", r.name);
         }

@@ -24,6 +24,31 @@ pub(super) fn constant_truth(src: &str, n: Node) -> bool {
     }
 }
 
+/// AssertMessageAsCondition: `assert 'a', x.name`, left of an `assertEquals('a', x.name)`. A
+/// message that is a text itself marks a placeholder, `assert 1, 'todo'`.
+pub(super) fn assert_message_as_condition(n: Node, v: &mut Vec<Violation>) {
+    let mut c = n.walk();
+    let mut parts = n.named_children(&mut c).filter(|x| !is_comment(*x));
+    let (Some(condition), Some(message)) = (parts.next(), parts.next()) else {
+        return;
+    };
+    let constant =
+        |x: Node| matches!(x.kind(), "number_literal" | "string_literal") && !has_interpolation(x);
+    if constant(unparen(condition))
+        && !matches!(
+            unparen(message).kind(),
+            "string_literal" | "binary_expression"
+        )
+        && !is_literal(unparen(message))
+    {
+        v.push(at(
+            n,
+            "AssertMessageAsCondition",
+            "The condition of this assert is a constant, and what follows the comma is only its message; compare the two with ==".into(),
+        ));
+    }
+}
+
 /// ConstantTernaryExpression: `true ? a : b`, `'x' ?: y`.
 pub(super) fn constant_ternary(src: &str, n: Node, v: &mut Vec<Violation>) {
     let field = if n.kind() == "ternary_expression" {
