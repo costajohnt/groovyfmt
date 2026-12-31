@@ -1804,7 +1804,7 @@ mod tests {
             ("Jenkinsfile", jenkins),
             (
                 "Jenkinsfile",
-                "pipeline {\n agent any\n environment { A = env.B }\n tools { maven }\n options { retry(1); retry(2) }\n stages {\n  stage('a') {\n   input { ok 'x' }\n   when { not { } }\n   agent any\n   matrix { stages { stage('b') { steps { echo 1 } } } }\n  }\n }\n}\n",
+                "pipeline {\n agent any\n environment { A = env.B }\n tools { maven }\n options { retry(1); retry(2) }\n stages {\n  stage('a') {\n   input { ok 'x' }\n   when { beforeAgent 1; not { } }\n   agent any\n   matrix { stages { stage('b') { steps { echo 1 } } } }\n  }\n }\n}\n",
             ),
             ("build.gradle", gradle),
             ("build.gradle", "apply plugin: 'maven'\n"),
