@@ -578,12 +578,17 @@ fn can_be_test(src: &str, m: Node) -> bool {
                 .is_none_or(|t| matches!(text(t, src), "void" | "def"))
 }
 
-/// The last part of the name of a class: `ATest` in `A.ATest`, if it is one of a test.
+/// The last part of the name of a class: `ATest` in `A.ATest`, if it is one of a test. JUnit's
+/// `DynamicTest`, which makes tests, is none.
 fn other_test<'t>(cx: &Cx<'t, '_>, class: Node) -> Option<&'t str> {
     let whole = text(class, cx.src);
     let name = whole.rsplit('.').next().unwrap_or(whole).trim();
     let upper = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
-    (name.ends_with("Test") && name != "Test" && upper(name) && upper(whole)).then_some(name)
+    (name.ends_with("Test")
+        && !matches!(name, "Test" | "DynamicTest")
+        && upper(name)
+        && upper(whole))
+    .then_some(name)
 }
 
 fn coupled(cx: &Cx, n: Node, on: Node, v: &mut Vec<Violation>) {
@@ -1083,6 +1088,7 @@ mod tests {
                 "someTest.a()",
                 "B.someTest.a()",
                 "Test.a()",
+                "DynamicTest.dynamicTest('a') { }",
                 "new Test()",
                 "BTests.a()",
                 "BTest.a",

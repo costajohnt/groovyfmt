@@ -131,7 +131,11 @@ fn random(n: Node, what: &str, v: &mut Vec<Violation>) {
 
 /// InsecureRandom's `new Random()`.
 pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if arguments(n).first().is_some_and(|a| is_params(cx, *a)) {
+    let copy = n.child_by_field_name("type").is_some_and(|t| {
+        let t = t.child_by_field_name("base").unwrap_or(t);
+        MAPS.contains(&text(t, cx.src).rsplit('.').next().unwrap_or_default())
+    });
+    if !copy && arguments(n).first().is_some_and(|a| is_params(cx, *a)) {
         v.push(at(n, "GrailsMassAssignment", MASS.into()));
     }
     if !cx.in_test_file()
@@ -141,6 +145,9 @@ pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         random(n, "Random", v);
     }
 }
+
+/// What copies a map and binds nothing.
+const MAPS: &[&str] = &["HashMap", "LinkedHashMap", "TreeMap", "ConcurrentHashMap"];
 
 const MASS: &str = "The request can set any property that binds; name those it may set, as in bindData(x, params, [include: [...]])";
 
@@ -266,5 +273,8 @@ mod tests {
     fn request_parameters() {
         let src = "new A(params)\nnew A(params, 1)\na.properties = params\na.properties = params.b\na.properties = b\nnew A(b, params)\nnew A(params.b)\na.b = params\nproperties = params\n";
         assert_eq!(lines(src, "GrailsMassAssignment"), vec![1, 2, 3]);
+        // a copy of the map
+        let src = "new LinkedHashMap(params)\nnew HashMap<String, Object>(params)\nnew java.util.TreeMap(params)\nnew SiteMap(params)\n";
+        assert_eq!(lines(src, "GrailsMassAssignment"), vec![4]);
     }
 }

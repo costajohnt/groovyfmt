@@ -279,7 +279,7 @@ These rules have options of their own:
 | GrailsDomainReservedSqlKeywordName | `additionalHibernateBasicTypes` | | more types whose fields get a column of their own, separated by commas |
 | GrailsDomainReservedSqlKeywordName | `additionalReservedSqlKeywords` | | more words to report, separated by commas |
 | GrailsPublicControllerMethod | `ignoreMethodNames` | | methods to leave alone |
-| GrailsStatelessService | `ignoreFieldNames` | `dataSource,scope,sessionFactory,transactional,*Service,grailsApplication` | fields to leave alone |
+| GrailsStatelessService | `ignoreFieldNames` | `dataSource,scope,sessionFactory,transactional,*Service,grailsApplication,messageSource,lazyInit` | fields to leave alone |
 | GrailsStatelessService | `addToIgnoreFieldNames` | | more fields to leave alone |
 | GrailsStatelessService | `ignoreFieldTypes` | | types of fields to leave alone |
 | SpockIgnoreRestUsed | `specificationClassNames` | | classes to look at whatever they extend, with or without the package |
@@ -495,7 +495,7 @@ Where these differ from CodeNarc on purpose:
 | SystemExit | off | `System.exit(...)` |
 | UnsafeArrayDeclaration | off | a `public static final` array field |
 
-InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
+InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone, and a copy of the map, `new LinkedHashMap(params)`.
 
 ### Serialization
 
@@ -581,7 +581,7 @@ Where these differ from CodeNarc on purpose:
 - UnnecessaryBooleanExpression leaves a row of a Spock data table (`1 || 2`) alone, and `!null` as an argument, which a Spock interaction uses.
 - ParameterAssignmentInFilterClosure leaves `filter { }` alone, which in Gradle sets up a test filter, and sees an assignment to an attribute (`it.@name = 'x'`).
 - UnnecessarySelfAssignment leaves `def x = x` alone, which copies a field or a script variable.
-- UnusedObject and UnusedArray leave the last statement of a block alone, which may be its value, and the body without braces of an `if` or a loop.
+- UnusedObject and UnusedArray leave the last statement of a block alone, which may be its value, and the body without braces of an `if` or a loop. UnusedObject also leaves `new Node(parent, 'name')` alone, as a `Node` adds itself to its parent.
 - GStringExpressionWithinString leaves `"\${x}"` alone, where the escape shows that it is meant.
 - LongLiteralWithLowerCaseL sees a literal anywhere, not only at the end of a line.
 
@@ -1006,7 +1006,7 @@ Where these differ from CodeNarc on purpose:
 - An assertion can have its message last, as in JUnit 5: `assertTrue(a, 'why')`. CodeNarc always takes the first argument for the message, and so reports `'why'` as a value that is always true. groovyfmt goes by the static import of the method, or else by where the text is.
 - A method that the file declares, such as its own `assertEquals` or `fail`, is no assertion of JUnit.
 - JUnitSetUpCallsSuper and JUnitTearDownCallsSuper find the call anywhere in the method, as in `finally { super.tearDown() }`. They leave a class alone that extends nothing, where `super.setUp()` doesn't exist.
-- CoupledTestCase takes only a name that starts with a capital for a class: not `Data.someTest.run()`, nor a class named `Test`.
+- CoupledTestCase takes only a name that starts with a capital for a class: not `Data.someTest.run()`, nor a class named `Test`, nor JUnit's `DynamicTest`.
 - JUnitPublicField leaves the constants of an enum alone.
 - Annotations count with their package too: `@org.junit.Test` is `@Test`.
 - JUnitAssertEqualsConstantActualValue needs compiled classes in CodeNarc. groovyfmt goes by the imports: `assertEquals` imported from `org.junit.Assert` or `org.junit.jupiter.api.Assertions`, or called on one of these. It doesn't see a method that the class inherits. Of three arguments of JUnit 4's method, the actual value is the second or the third; where a literal doesn't show which, both have to be constants. JUnit 5's method always has it second, also when a message follows, which CodeNarc takes for the value. It also looks at calls inside other calls, such as `list.each { assertEquals(it, 1) }`, which CodeNarc passes over.
