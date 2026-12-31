@@ -1663,13 +1663,19 @@ fn explain_describes_one_rule() {
     }
     let o = run(&d.0, &["--explain", "spock.SpockUnassertedCondition"], None);
     assert_eq!(stdout(&o), ours);
-    let o = run(&d.0, &["--explain", "Nope"], None);
-    assert_eq!(o.status.code(), Some(2));
-    assert!(
-        stderr(&o).contains("unknown rule `Nope` (known: UnusedImport, "),
-        "{}",
-        stderr(&o)
-    );
+    for (name, hint) in [
+        ("UnusedImprt", "did you mean `UnusedImport`?"),
+        ("unused.UnusedImprt", "did you mean `UnusedImport`?"),
+        ("NotARealRuleName", "--rules lists them"),
+    ] {
+        let o = run(&d.0, &["--explain", name], None);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(
+            stderr(&o).contains(&format!("unknown rule `{name}` ({hint})")),
+            "{}",
+            stderr(&o)
+        );
+    }
     // --rules keeps its format
     let o = run(&d.0, &["--rules"], None);
     assert!(

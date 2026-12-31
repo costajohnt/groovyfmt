@@ -425,6 +425,13 @@ fn parse_args() -> Args {
     a
 }
 
+fn rule_hint(name: &str) -> String {
+    match config::near(name, RULES.iter().map(|r| r.name)) {
+        Some(n) => format!("did you mean `{n}`?"),
+        None => "--rules lists them".into(),
+    }
+}
+
 /// Adds the rules of one `--fix=RULES` to `to`. A name that isn't a rule, or one to fix that
 /// has no fix, is an error: the run would otherwise fix less, or more, than was asked for.
 fn fix_rules(list: &str, to: &mut Option<(bool, Vec<&'static str>)>) {
@@ -434,12 +441,9 @@ fn fix_rules(list: &str, to: &mut Option<(bool, Vec<&'static str>)>) {
             None => (true, item),
         };
         let Some(rule) = RULES.iter().find(|r| r.name == name) else {
-            let near = config::near(name, RULES.iter().map(|r| r.name));
             die(format!(
                 "--fix: unknown rule `{name}` ({})",
-                near.map_or("--rules lists them".into(), |n| format!(
-                    "did you mean `{n}`?"
-                ))
+                rule_hint(name)
             ));
         };
         if only && !rule.fixable && !lint::PARTLY_FIXABLE.contains(&rule.name) {
@@ -640,11 +644,7 @@ fn explain(name: &str, cfg: &Config) -> i32 {
         .find(|(theirs, _)| theirs.eq_ignore_ascii_case(bare));
     let ours = renamed.map_or(bare, |(_, ours)| ours);
     let Some(r) = RULES.iter().find(|r| r.name.eq_ignore_ascii_case(ours)) else {
-        let known: Vec<_> = RULES.iter().map(|r| r.name).collect();
-        die(format!(
-            "unknown rule `{name}` (known: {})",
-            known.join(", ")
-        ))
+        die(format!("unknown rule `{name}` ({})", rule_hint(bare)))
     };
     let indent = |code: &str| {
         code.lines()
