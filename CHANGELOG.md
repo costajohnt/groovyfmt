@@ -1,10 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- For an unknown rule, `--explain` suggests a close match or points to `--rules` instead of printing every rule name. Thanks to @sahinlokman (#488).
+
 ## 0.36.3 (2026-12-31)
 
 ### Fixed
 
-- For an unknown rule, `--explain` suggests a close match or points to `--rules` instead of printing every rule name.
 - Reports of rules that are off by default that were wrong, found by reading samples of every such rule's reports on public projects:
   - UnusedObject leaves `new Node(parent, 'name')` alone, as Groovy's `Node` adds itself to its parent
   - CoupledTestCase leaves JUnit's `DynamicTest` alone, which is no test class
