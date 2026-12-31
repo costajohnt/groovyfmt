@@ -46,7 +46,7 @@ test/groovy/BaseTest.groovy:2:1: UnusedImport: The [mock.CurrentBuild] import is
 - **Fast.** Linting 27 projects, 4,571 files in all, takes 0.81 s. npm-groovy-lint takes 136 s with its server already running ([comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md#time-and-memory)).
 - **No JVM, no build.** [Spotless](https://github.com/diffplug/spotless) formats Groovy with the Eclipse formatter on a JVM, inside a Gradle or Maven build. groovyfmt is one binary that runs anywhere.
 - **Broad.** 99.6% of a 24,019-file corpus (grails-core, groovy, gradle, spock, nextflow and more) parses ([coverage](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md)).
-- **Tested on real code.** Run against more than 6,000 open source repositories without changing what any file means. Bugs it found have been fixed upstream in Apache Solr, Apache Beam, Spinnaker, GoCD, graphql-java, Nextflow and others: 22 merged so far.
+- **Tested on real code.** Run against more than 12,000 open source repositories without changing what any file means. Bugs it found have been fixed upstream in Apache Solr, Apache Beam, Spinnaker, GoCD, graphql-java, Nextflow and others: 38 merged so far.
 
 ## Install
 
