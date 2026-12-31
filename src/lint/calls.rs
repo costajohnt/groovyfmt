@@ -292,11 +292,20 @@ pub(super) fn call<'t>(
     }
 }
 
+/// Whether this is `new Node(parent, 'name')`: Groovy's `Node` adds itself to its parent.
+fn joins_parent(cx: &Cx, n: Node) -> bool {
+    n.child_by_field_name("type")
+        .is_some_and(|t| cx.is_jdk(&type_name(cx.src, t), "groovy.util", "Node"))
+        && arguments(n)
+            .first()
+            .is_some_and(|a| a.kind() != "null_literal")
+}
+
 const LOCALE: &str = "This changes the locale of the whole JVM; pass one to the call that needs it";
 
 /// The rules on what a `new` creates.
 pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if !cx.in_test_file() && discarded(cx, n) {
+    if !cx.in_test_file() && discarded(cx, n) && !joins_parent(cx, n) {
         v.push(at(
             n,
             "UnusedObject",
@@ -870,6 +879,11 @@ mod tests {
         assert_eq!(lines_in("ATest.groovy", src, "UnusedObject"), vec![]);
         // a script's last statement, before its methods
         assert_eq!(lines("new A()\ndef f() { 1 }\n", "UnusedObject"), vec![]);
+        // a `Node` adds itself to its parent, if it gets one
+        let src = "new Node(a, 'b', [c: 1])\nnew groovy.util.Node(a, 'b')\nnew Node(null, 'b')\nnew d.Node(a, 'b')\nh()\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![3, 4]);
+        let src = "import d.Node\nnew Node(a, 'b')\nh()\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![2]);
         for (src, at) in [
             ("def f() {\n  new int[3]\n  g()\n}\n", vec![2]),
             ("def f() {\n  new int[]{1, a}\n  g()\n}\n", vec![2]),

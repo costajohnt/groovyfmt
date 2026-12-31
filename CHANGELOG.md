@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Reports of rules that are off by default that were wrong, found by reading samples of every such rule's reports on public projects:
+  - UnusedObject leaves `new Node(parent, 'name')` alone, as Groovy's `Node` adds itself to its parent
+  - CoupledTestCase leaves JUnit's `DynamicTest` alone, which is no test class
+  - GrailsMassAssignment leaves a copy of the map alone, `new LinkedHashMap(params)`
+  - GrailsStatelessService leaves `lazyInit`, a setting of Grails, and `messageSource`, which Grails injects, alone. Both are in the default of its `ignoreFieldNames`.
+- ModifiedWhileIterating no longer reports a change of a Jenkins folder's `properties` during the walk, which Jenkins allows.
+
 ## 0.36.2 (2026-12-30)
 
 ### Changed

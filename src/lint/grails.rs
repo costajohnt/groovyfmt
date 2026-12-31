@@ -172,7 +172,7 @@ pub(super) const OPTIONS: &[RuleOptions] = &[
             Opt {
                 name: "ignoreFieldNames",
                 default: Preset::Names(
-                    "dataSource,scope,sessionFactory,transactional,*Service,grailsApplication",
+                    "dataSource,scope,sessionFactory,transactional,*Service,grailsApplication,messageSource,lazyInit",
                 ),
                 about: "fields to leave alone",
             },
@@ -1050,13 +1050,13 @@ mod tests {
 
     #[test]
     fn state_of_a_service() {
-        let src = "class AService {\n  int a\n  def b\n  final c = 1\n  private def d\n  public e = 1\n  static f = 1\n  static final G = 1\n  DataSource dataSource\n  BService bService\n  static transactional = false\n  static scope = 'session'\n  @Inject B h\n  def i = [:]\n  List<B> j\n}\nclass Other {\n  int a\n}\n";
+        let src = "class AService {\n  int a\n  def b\n  final c = 1\n  private def d\n  public e = 1\n  static f = 1\n  static final G = 1\n  DataSource dataSource\n  BService bService\n  static transactional = false\n  static scope = 'session'\n  @Inject B h\n  def i = [:]\n  List<B> j\n  static lazyInit = false\n  MessageSource messageSource\n}\nclass Other {\n  int a\n}\n";
         assert_eq!(lines_in(SERVICE, src, STATELESS), [2, 5, 6, 7, 15]);
         let to = |to: &str| with(SERVICE, src, STATELESS, to);
-        assert_eq!(to("{ ignoreFieldNames = 'a,?' }"), [9, 10, 11, 12]);
+        assert_eq!(to("{ ignoreFieldNames = 'a,?' }"), [9, 10, 11, 12, 16, 17]);
         assert_eq!(to("{ addToIgnoreFieldNames = 'a,j' }"), [5, 6, 7]);
         assert_eq!(to("{ ignoreFieldTypes = 'int,java.lang.Object' }"), [15]);
-        assert_eq!(to("{ applyToClassNames = 'Other' }"), [18]);
+        assert_eq!(to("{ applyToClassNames = 'Other' }"), [20]);
         let src = "@Immutable class AService {\n  int a\n}\ninterface BService {\n  int A = 1\n}\n";
         assert_eq!(lines_in(SERVICE, src, STATELESS), []);
     }
