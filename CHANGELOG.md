@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- JenkinsArguments, on by default: arguments that a Jenkins controller rejects, such as the rest of a string that a quote inside it ended (`sh "find -name "${n}""`), `${NAME}` without quotes, an argument given twice, and a missing or unknown argument of a `when` condition.
+
 ## 0.37.0 (2026-12-31)
 
 ### Added

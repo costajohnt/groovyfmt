@@ -171,6 +171,15 @@ pub(super) const RULES: &[Rule] = &[
         fixable: false,
     },
     Rule {
+        name: "JenkinsArguments",
+        default: true,
+        description: "a word left over after a step's arguments, an argument twice, ${NAME} without quotes, a parallel branch without a block, a when condition's wrong arguments, failFast or beforeAgent that isn't true or false",
+        why: "Jenkins rejects such arguments when the build starts. A quote inside a string of the same quotes is the usual reason for a word left over: the string ends there, and the rest is no part of the step.",
+        bad: "pipeline {\n    agent any\n    stages {\n        stage('Build') {\n            steps {\n                sh \"find -name \"${NAME}\" -delete\"\n            }\n        }\n    }\n}",
+        good: "pipeline {\n    agent any\n    stages {\n        stage('Build') {\n            steps {\n                sh \"find -name '${NAME}' -delete\"\n            }\n        }\n    }\n}",
+        fixable: false,
+    },
+    Rule {
         name: "JenkinsToolVersion",
         default: true,
         description: "a tools entry that isn't a tool type with exactly one installation name",
@@ -811,6 +820,15 @@ fn stage(
             }
         }
     }
+    for s in secs.iter().filter(|s| s.name == "failFast") {
+        if !matches!(s.args[..], [a] if unparen(a).kind() == "boolean_literal") {
+            v.push(at(
+                s.node,
+                "JenkinsArguments",
+                "`failFast` takes true or false".into(),
+            ));
+        }
+    }
     children(src, &secs, true, nested, depth, v);
     name
 }
@@ -822,7 +840,33 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
         return;
     }
     let all = statements(body, src);
+    let mut before = None;
     for &s in &all {
+        // `echo "x" y`: more on the line of the step before, which Groovy reads as one statement
+        let end = before.replace(src.argument(s).unwrap_or(s).end_byte());
+        if let Some(end) = end
+            && src[end..s.start_byte()]
+                .chars()
+                .all(|c| matches!(c, ' ' | '\t'))
+        {
+            // once a line
+            if !v.last().is_some_and(|l| {
+                l.rule == "JenkinsArguments" && l.line == at(s, "", String::new()).line
+            }) {
+                v.push(at(
+                    s,
+                    "JenkinsArguments",
+                    format!(
+                        "`{}` is left over after the step before it; a quote inside a string of the same quotes ends the string",
+                        head(s, src)
+                    ),
+                ));
+            }
+            continue;
+        }
+        if let Some(c) = call(s, src) {
+            arguments(src, &c, v);
+        }
         if s.kind() == "pipeline_statement" {
             v.push(at(
                 s,
@@ -890,6 +934,135 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
+/// The name of a named argument, `None` for one that is computed.
+fn argument_name<'a>(a: Node, src: &'a Source) -> Option<&'a str> {
+    let key = a
+        .child_by_field_name("key")
+        .filter(|k| a.kind() == "named_argument" && !has_interpolation(*k))?;
+    matches!(key.kind(), "identifier" | "string_literal")
+        .then(|| text(key, src).trim_matches(['\'', '"']))
+}
+
+/// Whether `n` is `${NAME}` outside a string, which Groovy reads as a call of `$`.
+fn bare_placeholder(n: Node, src: &Source) -> bool {
+    n.kind() == "method_invocation"
+        && n.child_by_field_name("function")
+            .is_some_and(|f| text(f, src) == "$")
+}
+
+/// The arguments of a step (ModelParser.parseArgumentList, parseParallel).
+fn arguments(src: &Source, c: &Call, v: &mut Vec<Violation>) {
+    let placeholder = |n: Node| {
+        let what = head(n, src);
+        at(
+            n,
+            "JenkinsArguments",
+            format!("`{what}` works only inside a string; write \"{what}\""),
+        )
+    };
+    if c.name == "$" {
+        v.push(placeholder(c.node));
+        return;
+    }
+    let mut seen = HashSet::new();
+    for &a in &c.args {
+        let value = a.child_by_field_name("value").unwrap_or(a);
+        if bare_placeholder(value, src) {
+            v.push(placeholder(value));
+        }
+        let Some(name) = argument_name(a, src) else {
+            continue;
+        };
+        let msg = if !seen.insert(name) {
+            format!("`{}` is given twice to `{}`", quoted(name), quoted(c.name))
+        } else if c.name != "parallel" {
+            continue;
+        } else if name == "failFast" {
+            if value.kind() == "boolean_literal" {
+                continue;
+            }
+            "`failFast` takes true or false".into()
+        } else if value.kind() != "closure" {
+            format!("The branch `{}` of parallel needs a block", quoted(name))
+        } else {
+            continue;
+        };
+        v.push(at(a, "JenkinsArguments", msg));
+    }
+}
+
+/// What the condition `name` of a `when` takes by name: those it needs, and the others
+/// (the constructor and setters of its class in the plugin's `when/impl`).
+fn condition_arguments(name: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match name {
+        "branch" => (&[], &["pattern", "comparator", "glob"]),
+        "tag" => (&[], &["pattern", "comparator"]),
+        "changelog" => (&[], &["pattern"]),
+        "changeset" => (&[], &["pattern", "comparator", "caseSensitive", "glob"]),
+        "changeRequest" => (
+            &[],
+            &[
+                "id",
+                "target",
+                "branch",
+                "fork",
+                "url",
+                "title",
+                "author",
+                "authorDisplayName",
+                "authorEmail",
+                "comparator",
+            ],
+        ),
+        "environment" => (&["name", "value"], &["ignoreCase"]),
+        "equals" => (&["expected", "actual"], &[]),
+        "triggeredBy" => (&[], &["cause", "detail"]),
+        _ => return None,
+    })
+}
+
+/// The arguments of the `when` condition `c`, when all are given by name.
+fn when_arguments(src: &Source, c: &Call, v: &mut Vec<Violation>) {
+    if c.name.starts_with("before") {
+        if !matches!(c.args[..], [a] if unparen(a).kind() == "boolean_literal") {
+            v.push(at(
+                c.node,
+                "JenkinsArguments",
+                format!("`{}` takes true or false", c.name),
+            ));
+        }
+        return;
+    }
+    let names: Option<Vec<&str>> = c.args.iter().map(|&a| argument_name(a, src)).collect();
+    let (Some((needs, others)), Some(names)) = (condition_arguments(c.name), names) else {
+        return;
+    };
+    if names.is_empty() {
+        return;
+    }
+    for (n, &a) in names.iter().zip(&c.args) {
+        if !needs.contains(n) && !others.contains(n) {
+            v.push(at(
+                a,
+                "JenkinsArguments",
+                format!(
+                    "`{}` has no argument `{}`; it takes {}",
+                    c.name,
+                    quoted(n),
+                    [needs, others].concat().join(", ")
+                ),
+            ));
+        }
+    }
+    for n in needs.iter().filter(|n| !names.contains(n)) {
+        v.push(at(
+            c.node,
+            "JenkinsArguments",
+            format!("`{}` needs the argument `{n}`", c.name),
+        ));
+    }
+}
+
 /// Whether the statement `s` calls a method on something: `log.info('x')`, `log.info 'x'`.
 fn on_an_object(s: Node, src: &Source) -> bool {
     let called = match s.kind() {
@@ -932,6 +1105,9 @@ fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
             ));
             continue;
         };
+        if WHEN.contains(&c.name) && !is_bare(&c) {
+            when_arguments(src, &c, v);
+        }
         if !WHEN.contains(&c.name) {
             v.push(at(
                 s,
@@ -1244,6 +1420,12 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
             } else if !seen.insert(k) {
                 format!(
                     "`{k}` is set twice in this environment {{ }}; Jenkins rejects a repeat",
+                    k = quoted(k)
+                )
+            } else if bare_placeholder(value, src) {
+                format!(
+                    "`{w}` works only inside a string; write {k} = \"{w}\"",
+                    w = head(value, src),
                     k = quoted(k)
                 )
             } else if !env_value(value, src) {
@@ -1622,6 +1804,83 @@ mod tests {
         assert_eq!(env("credentials('id')"), []);
         assert_eq!(env("credentials(\"${ID}\")"), []);
         assert_eq!(env("sh(script: x, returnStdout: true)"), []);
+    }
+
+    /// Each is an error to the validator of a Jenkins controller.
+    #[test]
+    fn arguments_jenkins_rejects() {
+        for step in [
+            "echo \"x\" y",
+            "echo('x') y",
+            "a b c",
+            "a b c d",
+            "sh \"find -name \"${n}\" | egrep .\"",
+            "sh 'a 'b' c'",
+            "a[0] 'x'",
+            "dir('x') { sh 'y' } echo 'z'",
+            "echo(message: 'a', message: 'b')",
+            "echo message: 'a', 'message': 'b'",
+            "git(url: 'u', branch: ${BRANCH})",
+            "echo ${FOO}",
+            "${FOO}",
+            "parallel(a: { echo 'a' }, failFast: 'yes')",
+            "parallel a: { echo 'a' }, b: 'b'",
+            "parallel a: { echo 'a' }, b: c",
+        ] {
+            assert_eq!(rules(&in_steps(step)), [("JenkinsArguments", 6)], "{step}");
+        }
+        for step in [
+            "echo 'a'; echo 'b'",
+            "echo 'a' ; echo 'b' // c",
+            "echo 'a' /* c */",
+            "echo pwd",
+            "echo pwd\necho pwd",
+            "sh '''a 'b' c'''",
+            "sh \"a ${b} c\"",
+            "parallel(a: { echo 'a' }, failFast: true)",
+            "parallel branches",
+        ] {
+            assert_eq!(rules(&in_steps(step)), [], "{step}");
+        }
+        let stage = |inner: &str| {
+            rules(&format!(
+                "pipeline {{\n agent any\n stages {{\n  stage('a') {{\n{inner}\n  }}\n }}\n}}\n"
+            ))
+        };
+        let when = |c: &str| stage(&format!("when {{ {c} }}\nsteps {{ echo 'x' }}"));
+        for c in [
+            "beforeAgent 'true'; branch 'main'",
+            "environment name: 'A'",
+            "branch patern: 'a'",
+            "equals expected: 1",
+            "not { tag(patern: 'a') }",
+        ] {
+            assert_eq!(when(c), [("JenkinsArguments", 5)], "{c}");
+        }
+        for c in [
+            "beforeAgent true; branch 'main'",
+            "beforeAgent(false); branch pattern: 'a', comparator: 'REGEXP'",
+            "environment name: 'A', value: 'b', ignoreCase: true",
+            "equals expected: 1, actual: x",
+            "changeRequest()",
+            "changeRequest target: 'main'",
+            "triggeredBy cause: 'UserIdCause', detail: 'x'",
+            "triggeredBy 'TimerTrigger'",
+        ] {
+            assert_eq!(when(c), [], "{c}");
+        }
+        let fan = "parallel { stage('b') { steps { echo 'x' } } }";
+        assert_eq!(
+            stage(&format!("failFast 'yes'\n{fan}")),
+            [("JenkinsArguments", 5)]
+        );
+        assert_eq!(stage(&format!("failFast true\n{fan}")), []);
+        assert_eq!(
+            rules(
+                "pipeline {\n agent any\n environment { A = ${B} }\n stages { stage('a') { steps { echo 'x' } } }\n}\n"
+            ),
+            [("JenkinsEnvironmentEntry", 3)]
+        );
     }
 
     /// Each is an error to the validator of a Jenkins controller.
@@ -2070,7 +2329,7 @@ mod tests {
         // when/conditions/allOfEmpty
         assert_eq!(
             rules(&when(
-                "allOf(thing: 'x') { branch 'a' }\nbranch(compare: 'x') { not { branch 'b' } }\nanyOf { }\nnot { branch 'a'; branch 'b' }\nnot { }"
+                "allOf(thing: 'x') { branch 'a' }\nbranch(pattern: 'x') { not { branch 'b' } }\nanyOf { }\nnot { branch 'a'; branch 'b' }\nnot { }"
             )),
             vec![
                 ("JenkinsWhenNesting", 6),
