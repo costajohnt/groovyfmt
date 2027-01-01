@@ -78,7 +78,15 @@ fn is_whole(src: &str, n: Node) -> bool {
         t.is_some_and(|t| {
             matches!(
                 text(t, src),
-                "int" | "long" | "short" | "byte" | "Integer" | "Long" | "Short" | "Byte" | "BigInteger"
+                "int"
+                    | "long"
+                    | "short"
+                    | "byte"
+                    | "Integer"
+                    | "Long"
+                    | "Short"
+                    | "Byte"
+                    | "BigInteger"
             )
         })
     };

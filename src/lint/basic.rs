@@ -1338,7 +1338,8 @@ mod tests {
     fn unnecessary_mod_one() {
         let ok = "if (exp & 1) { }\nif (exp % 2) { }\nif (x % 1 != 0) { }\ny = (x % 1) * 60\nx = 1.5 % 1\nx = (y as double) % 1\n";
         assert!(rules(ok, "UnnecessaryModOne").is_empty());
-        let src = "if (a.size() % 1) { }\nif (((int) y) % 1) { }\nx = (y as Long) % 1L\nx = 3 % 1\n";
+        let src =
+            "if (a.size() % 1) { }\nif (((int) y) % 1) { }\nx = (y as Long) % 1L\nx = 3 % 1\n";
         assert_eq!(rules(src, "UnnecessaryModOne"), vec![1, 2, 3, 4]);
         assert_eq!(
             msgs("x = a.size() % 1\n", "UnnecessaryModOne")[0],

@@ -1102,7 +1102,8 @@ mod tests {
         ] {
             assert_eq!(found(rule, &class(m)), [4], "{m}");
         }
-        let src = "interface A {\n  default int getX() { 1 }\n}\ntrait B {\n  int getX() { 1 }\n}\n";
+        let src =
+            "interface A {\n  default int getX() { 1 }\n}\ntrait B {\n  int getX() { 1 }\n}\n";
         assert_eq!(found(rule, src), [5]);
         // the names Groovy has for them
         for (m, property) in [
