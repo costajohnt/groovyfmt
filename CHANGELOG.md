@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Eight rules that are off by default no longer report code that is fine. CodeNarc reports it.
+  - FactoryMethodName: a name in quotes, such as the Spock feature `def "build works"()`.
+  - BitwiseOperatorInConditional: a test of bits, `(flags & MASK) != 0` or `flags & 0x01`.
+  - ConfusingMultipleReturns: a declaration with a type, `int i, n = 0`.
+  - ChainedTest: a `test...()` whose result is used, as a test has none.
+  - GetterMethodCouldBeProperty: a default method of an interface, which can't have properties.
+  - UnnecessaryModOne: `x % 1` where `x` may be a decimal.
+  - BrokenOddnessCheck: a `size()` or `length()`, never negative.
+  - GrailsServletContextReference: `servletContext.contextPath`, `getResource(...)` and the like.
+- AssignCollectionSort and AssignCollectionUnique say that the call changes the list itself. They spoke of a second name for it, which `list.sort().first()` doesn't give.
+
 ## 0.38.0 (2026-12-31)
 
 ### Added

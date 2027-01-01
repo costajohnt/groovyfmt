@@ -2,6 +2,7 @@
 
 use super::super::ast::{first_named, is_comment, unparen};
 use super::super::{Violation, at, quoted};
+use super::conditions::is_size;
 use crate::text;
 use tree_sitter::Node;
 
@@ -40,7 +41,8 @@ pub(super) fn big_decimal(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// UnnecessaryModOne: `x % 1`, which is 0 for every whole number.
+/// UnnecessaryModOne: `x % 1` for an `x` that is surely a whole number, so it is 0. Of a decimal,
+/// or of something that may be one, it is the part after the point. CodeNarc reports that too.
 pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
     let one = n
         .child_by_field_name("right")
@@ -52,7 +54,10 @@ pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
                 .ok()
         })
         == Some(1.0);
-    if one && let Some(l) = n.child_by_field_name("left") {
+    if one
+        && let Some(l) = n.child_by_field_name("left")
+        && is_whole(src, l)
+    {
         let l = text(l, src);
         v.push(at(
             n,
@@ -63,6 +68,24 @@ pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
                 l = quoted(l)
             ),
         ));
+    }
+}
+
+/// Whether `n` is a whole number whatever its variables hold: a size, a literal or a cast.
+fn is_whole(src: &str, n: Node) -> bool {
+    let n = unparen(n);
+    let whole = |t: Option<Node>| {
+        t.is_some_and(|t| {
+            matches!(
+                text(t, src),
+                "int" | "long" | "short" | "byte" | "Integer" | "Long" | "Short" | "Byte" | "BigInteger"
+            )
+        })
+    };
+    match n.kind() {
+        "number_literal" => text(n, src).bytes().all(|b| b.is_ascii_digit()),
+        "cast_expression" | "parenthesized_type_cast" => whole(n.child_by_field_name("type")),
+        _ => is_size(src, n),
     }
 }
 

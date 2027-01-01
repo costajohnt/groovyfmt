@@ -99,7 +99,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: CONTEXT,
         default: false,
-        description: "`servletContext` in a controller or tag library",
+        description: "`servletContext` in a controller or tag library, unless only asked for a file or path of the application",
         why: "What is kept there is in the memory of one server, so a second server doesn't have it.",
         bad: "class BookController {\n    def index() {\n        servletContext.books = Book.list()\n    }\n}",
         good: "class BookController {\n    def bookCache\n    def index() {\n        bookCache.books()\n    }\n}",
@@ -737,11 +737,40 @@ pub(super) fn servlet_context(cx: &Cx, leaves: &[Node], v: &mut Vec<Violation>) 
                     .parent(*n)
                     .is_some_and(|p| p.kind() == "gstring_dollar_interpolation")
                 && whole.trim_start_matches('$').split('.').next() == Some(NAME);
-        if is_it && is_variable(cx, *n) {
+        if is_it && is_variable(cx, *n) && !reads_no_state(cx, *n) {
             let message = "What is in servletContext is in the memory of one server";
             v.push(at(*n, CONTEXT, message.into()));
         }
     }
+}
+
+/// Whether `n`, the servlet context, is only asked for a file or path of the application, the
+/// same on every server.
+fn reads_no_state(cx: &Cx, n: Node) -> bool {
+    let member = match text(n, cx.src).split_once('.') {
+        // `"$servletContext.contextPath"` is one identifier
+        Some((_, rest)) => rest.split('.').next(),
+        None => cx
+            .parent(n)
+            .filter(|p| p.child_by_field_name("object") == Some(n))
+            .and_then(|p| {
+                p.child_by_field_name("field")
+                    .or_else(|| p.child_by_field_name("property"))
+            })
+            .map(|f| text(f, cx.src)),
+    };
+    matches!(
+        member,
+        Some(
+            "contextPath"
+                | "getContextPath"
+                | "getMimeType"
+                | "getRealPath"
+                | "getResource"
+                | "getResourceAsStream"
+                | "getResourcePaths"
+        )
+    )
 }
 
 /// Whether the identifier `n` is a variable, or the declaration of a local one: not a
@@ -1026,6 +1055,12 @@ mod tests {
             ),
             ("for (a in servletContext) { }", 1),
             ("this.servletContext", 0),
+            ("a = servletContext.contextPath", 0),
+            ("servletContext.getResource('/a').b()", 0),
+            ("servletContext?.getRealPath('/')", 0),
+            ("\"$servletContext.contextPath/a\"", 0),
+            ("\"${servletContext.contextPath}/a\"", 0),
+            ("servletContext.getAttribute('a')", 1),
             ("a.servletContext.b", 0),
             ("a?.servletContext", 0),
             ("servletContext()", 0),

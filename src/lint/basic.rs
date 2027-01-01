@@ -173,7 +173,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "BrokenOddnessCheck",
         default: false,
-        description: "`x % 2 == 1`, which is false for negative odd numbers (off by default: almost every real case is a count or size that is never negative)",
+        description: "`x % 2 == 1`, which is false for negative odd numbers (off by default: almost every real case is a count that is never negative); not of a `size()` or `length()`",
         why: "For a negative odd `x`, `x % 2` is -1, so the check says it is even. `x % 2 != 0` works for both signs.",
         bad: "if (n % 2 == 1) {\n    odd++\n}",
         good: "if (n % 2 != 0) {\n    odd++\n}",
@@ -236,7 +236,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "BitwiseOperatorInConditional",
         default: false,
-        description: "`|` or `&` in an if, while, ternary or elvis condition (off by default: on real code nearly every one tests bit flags on purpose)",
+        description: "`|` or `&` in an if, while, ternary or elvis condition; not one that tests bits, `(flags & MASK) != 0` or `flags & 0x01` (off by default: `if (flags & MASK)` is meant too)",
         why: "`|` and `&` evaluate both sides and are easily typed for `||` and `&&`. If the bitwise operation is meant, a variable holding its result says so.",
         bad: "if (ready | retry) {\n    run()\n}",
         good: "if (ready || retry) {\n    run()\n}",
@@ -380,10 +380,10 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnnecessaryModOne",
         default: false,
-        description: "`x % 1`, which is always 0 for a whole number (off by default: on real code `x % 1 != 0` tested decimals for a fractional part, which works)",
-        why: "Any whole number modulo 1 is 0, so the check meant is usually `x % 2` or `x & 1`. On a decimal, `x % 1` is its fractional part, which is a correct use.",
-        bad: "if (count % 1 == 0) {\n    flush()\n}",
-        good: "if (count % 2 == 0) {\n    flush()\n}",
+        description: "`x % 1` of a size, a whole number or a cast to one, which is always 0 (`x % 1` of anything else may be the part of a decimal after the point)",
+        why: "Any whole number modulo 1 is 0, so the check meant is usually `x % 2` or `x & 1`. On a decimal, `x % 1` is its fractional part, so only what is surely a whole number is reported.",
+        bad: "if (rows.size() % 1 == 0) {\n    flush()\n}",
+        good: "if (rows.size() % 2 == 0) {\n    flush()\n}",
         fixable: false,
     },
     Rule {
@@ -1141,8 +1141,8 @@ mod tests {
     fn null_and_oddness_checks() {
         let src = "if (x != null || x.size() > 0) { f() }\nif (x == null && x.a) { f() }\nif (r == null && !r.id) { f() }\nif (x != null && x.size() > 0) { f() }\nif (x == null || x.a) { f() }\nif (x != null || y.a) { f() }\nif (x != null || x?.a) { f() }\nif (this.a != null || this.a.b) { f() }\n";
         assert_eq!(rules(src, "BrokenNullCheck"), vec![1, 2, 3, 8]);
-        let src = "if (x % 2 == 1) { f() }\nif (1 == f() % 2) { f() }\nif (x % 2 != 0) { f() }\nif (x % 2 == 0) { f() }\nif (x % 3 == 1) { f() }\n";
-        assert_eq!(rules(src, "BrokenOddnessCheck"), vec![1, 2]);
+        let src = "if (x % 2 == 1) { f() }\nif (1 == f() % 2) { f() }\nif (x % 2 != 0) { f() }\nif (x % 2 == 0) { f() }\nif (x % 3 == 1) { f() }\nif (s.size() % 2 == 1) { f() }\nif (1 == (s.length() % 2)) { f() }\nif (a.length % 2 == 1) { f() }\nif (a.size % 2 == 1) { f() }\nif (a.size(b) % 2 == 1) { f() }\n";
+        assert_eq!(rules(src, "BrokenOddnessCheck"), vec![1, 2, 9, 10]);
     }
 
     #[test]
@@ -1227,9 +1227,9 @@ mod tests {
 
     #[test]
     fn bitwise_operator_in_conditional() {
-        let ok = "def temp = (3 | 6)\nif (temp == 7) { return true }\nif (a || b) { return true }\nwhile (temp == 7) { }\nif (!(a & b)) { }\nif (f(a | b)) { }\nfor (; a | b;) { }\n";
+        let ok = "def temp = (3 | 6)\nif (temp == 7) { return true }\nif (a || b) { return true }\nwhile (temp == 7) { }\nif (!(a & b)) { }\nif (f(a | b)) { }\nfor (; a | b;) { }\nif ((flags & MASK) != 0) { }\nif (a && (flags & MASK) == MASK) { }\nif (flags & 0x01) { }\nif (1 & flags) { }\n(a >> 2) & 1 ? b : c\n";
         assert!(rules(ok, "BitwiseOperatorInConditional").is_empty());
-        let src = "if (a|b) { return true }\nif (a|b||a) { return true }\nif ((a|b)||(a||b)) { }\nif ((a||b)||(a|b)) { }\nif ((a||b)||a && b || b || (a|b)) { }\nwhile (a|b) { }\na|b ? true : false\na|b ?: false\nif (a&b) { }\nif ((flags & MASK) != 0) { }\nif (a | b && c & d) { }\n";
+        let src = "if (a|b) { return true }\nif (a|b||a) { return true }\nif ((a|b)||(a||b)) { }\nif ((a||b)||(a|b)) { }\nif ((a||b)||a && b || b || (a|b)) { }\nwhile (a|b) { }\na|b ? true : false\na|b ?: false\nif (a&b) { }\nif (flags & MASK) { }\nif (a | b && c & d) { }\n";
         assert_eq!(
             rules(src, "BitwiseOperatorInConditional"),
             vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11]
@@ -1336,12 +1336,13 @@ mod tests {
 
     #[test]
     fn unnecessary_mod_one() {
-        assert!(rules("if (exp & 1) { }\nif (exp % 2) { }\n", "UnnecessaryModOne").is_empty());
-        let src = "if (exp % 1) { }\nif (method() % 1) { }\nx = y % 1L\n";
-        assert_eq!(rules(src, "UnnecessaryModOne"), vec![1, 2, 3]);
+        let ok = "if (exp & 1) { }\nif (exp % 2) { }\nif (x % 1 != 0) { }\ny = (x % 1) * 60\nx = 1.5 % 1\nx = (y as double) % 1\n";
+        assert!(rules(ok, "UnnecessaryModOne").is_empty());
+        let src = "if (a.size() % 1) { }\nif (((int) y) % 1) { }\nx = (y as Long) % 1L\nx = 3 % 1\n";
+        assert_eq!(rules(src, "UnnecessaryModOne"), vec![1, 2, 3, 4]);
         assert_eq!(
-            msgs("x = exp % 1\n", "UnnecessaryModOne")[0],
-            "exp % 1 is zero for every whole number. Did you mean (exp & 1) or (exp % 2)"
+            msgs("x = a.size() % 1\n", "UnnecessaryModOne")[0],
+            "a.size() % 1 is zero for every whole number. Did you mean (a.size() & 1) or (a.size() % 2)"
         );
     }
 
