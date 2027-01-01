@@ -1,8 +1,8 @@
 //! Rules on strings, lists, sets and maps.
 
 use super::super::ast::{
-    Lazy, call_args, called_method, first_named, is_comment, is_path, named, only_named, operator,
-    plain_quoted, unparen, variables,
+    Lazy, call, call_args, called_method, first_named, is_comment, is_path, named, only_named,
+    operator, plain_quoted, unparen, variables,
 };
 use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use super::conditions::plain_subject;
@@ -118,16 +118,33 @@ pub(super) fn value_used(src: &str, tree: &Lazy, stmt: Node) -> bool {
     true
 }
 
-/// The block declaring `name` as a String local, seen from `at`: the nearest declaration
-/// before it, walking out through blocks and closures (whose parameters shadow it). `None` too
-/// when it is further out than any real code nests, so that each `<<` in deep code doesn't go
-/// through all around it.
+/// The block declaring `name` as a String local, seen from `at`.
 pub(super) fn string_local<'a>(
     src: &str,
     tree: &Lazy<'a>,
     at: Node,
     name: &str,
 ) -> Option<Node<'a>> {
+    let (scope, d) = local(src, tree, at, name)?;
+    let ty = d.child_by_field_name("type").map(|t| text(t, src));
+    let literal = || {
+        let list = || {
+            let is_literal = |v: Node| v.kind() == "string_literal" && !has_interpolation(v);
+            let all = variables(d).into_iter();
+            all.filter(|(_, value)| value.is_some_and(is_literal))
+                .map(|(name, _)| (text(name, src).to_string(), name))
+                .collect()
+        };
+        tree.names(d, "literals", list).contains_key(name)
+    };
+    (ty == Some("String") || ty.is_none() && literal()).then_some(scope)
+}
+
+/// The declaration of the local `name` seen from `at`, and the block it is in: the nearest one
+/// before it, walking out through blocks and closures (whose parameters shadow it). `None` too
+/// when it is further out than any real code nests, so that each name in deep code doesn't go
+/// through all around it.
+fn local<'a>(src: &str, tree: &Lazy<'a>, at: Node, name: &str) -> Option<(Node<'a>, Node<'a>)> {
     const MOST: usize = 200;
     let named = |x: Option<Node>| x.is_some_and(|x| text(x, src) == name);
     let mut before = at.start_byte();
@@ -177,26 +194,133 @@ pub(super) fn string_local<'a>(
                 "variable_declarator" => tree.parent(d)?,
                 _ => d,
             };
-            if d.kind() != "local_variable_declaration" {
-                return None;
-            }
-            let ty = d.child_by_field_name("type").map(|t| text(t, src));
-            let literal = || {
-                let list = || {
-                    let is_literal =
-                        |v: Node| v.kind() == "string_literal" && !has_interpolation(v);
-                    let all = variables(d).into_iter();
-                    all.filter(|(_, value)| value.is_some_and(is_literal))
-                        .map(|(name, _)| (text(name, src).to_string(), name))
-                        .collect()
-                };
-                tree.names(d, "literals", list).contains_key(name)
-            };
-            return (ty == Some("String") || ty.is_none() && literal()).then_some(p);
+            return (d.kind() == "local_variable_declaration").then_some((p, d));
         }
         before = p.start_byte();
     }
     None
+}
+
+/// LocalVariableCalled: `keyAlias keyAlias` or `keyAlias(x)` after `def keyAlias = ...`. Groovy
+/// takes a call whose name is a local variable for `keyAlias.call(x)`, even where a method of
+/// that name is there or the closure's delegate has one (checked with Groovy 3.0.24 and 4.0.24),
+/// and only a closure or an object with a `call` method has that. Reported when the variable
+/// holds something else for certain, or is the call's only argument: a setting of a build
+/// script given a variable of its own name. `declared` holds the names of the file's locals.
+pub(super) fn local_called<'a>(
+    src: &str,
+    tree: &Lazy<'a>,
+    n: Node<'a>,
+    declared: &HashSet<&str>,
+    v: &mut Vec<Violation>,
+) {
+    let callee = match n.kind() {
+        "method_invocation" => n.child_by_field_name("function"),
+        "command_chain" => n.child_by_field_name("receiver"),
+        _ => n.named_child(0),
+    };
+    let Some(callee) = callee.filter(|f| f.kind() == "identifier") else {
+        return;
+    };
+    let name = text(callee, src);
+    if !declared.contains(name) {
+        return;
+    }
+    let args = if n.kind() == "method_invocation" {
+        call_args(n).map(named).unwrap_or_default()
+    } else {
+        // a bare `name` is a statement without arguments
+        call(n, tree).map(|c| c.args).unwrap_or_default()
+    };
+    // `x equalTo(42)` is a condition of Spock's with a matcher, `pets { age > 5 }` one of a where
+    // query of Grails', and `"${i; j}"` two statements
+    let Some(&first) = args.first().filter(|_| !src.contains("amcrest")) else {
+        return;
+    };
+    if first.kind() == "closure" || src[callee.end_byte()..first.start_byte()].contains(';') {
+        return;
+    }
+    let Some((scope, d)) = local(src, tree, n, name) else {
+        return;
+    };
+    let value = variables(d)
+        .into_iter()
+        .rfind(|(x, _)| text(*x, src) == name)
+        .and_then(|(_, value)| value);
+    let ty = d.child_by_field_name("type").map(|t| text(t, src));
+    let itself = matches!(args[..], [a] if text(a, src).trim_start_matches('*') == name);
+    let is_closure = value.is_some_and(|x| {
+        matches!(
+            unparen(x).kind(),
+            "closure"
+                | "lambda_expression"
+                | "method_pointer_expression"
+                | "method_reference_expression"
+        )
+    });
+    let plain = match ty {
+        Some(t) => matches!(
+            t,
+            "String" | "int" | "Integer" | "long" | "Long" | "boolean" | "Boolean" | "File"
+        ),
+        None => {
+            value.is_some_and(|x| never_callable(src, x))
+                && !tree
+                    .names(scope, "assigned", || assigned(src, scope))
+                    .contains_key(name)
+        }
+    };
+    if plain || (itself && ty.is_none() && !is_closure) {
+        let name = quoted(name);
+        v.push(at(
+            callee,
+            "LocalVariableCalled",
+            format!("`{name}` is a local variable here, so this is `{name}.call(...)` and not a call of a method `{name}`; rename the variable"),
+        ));
+    }
+}
+
+/// Whether a value is a string, number, boolean, list or map, as far as its syntax shows. For
+/// `a ?: b` one of the two is enough: they are meant to be alike.
+fn never_callable(src: &str, n: Node) -> bool {
+    let n = unparen(n);
+    let any = |fields: [&str; 2]| {
+        fields
+            .iter()
+            .filter_map(|f| n.child_by_field_name(f))
+            .any(|x| never_callable(src, x))
+    };
+    match n.kind() {
+        "string_literal" | "number_literal" | "boolean_literal" | "list_literal"
+        | "map_literal" => true,
+        "elvis_expression" => any(["value", "default"]),
+        "ternary_expression" => any(["consequence", "alternative"]),
+        "method_invocation" => {
+            n.child_by_field_name("function")
+                .is_some_and(|f| matches!(text(f, src), "System.getenv" | "System.getProperty"))
+                && call_args(n).is_some_and(|a| !named(a).is_empty())
+                || matches!(
+                    called_method(src, n),
+                    Some("toString" | "toInteger" | "toBoolean" | "trim")
+                )
+        }
+        _ => false,
+    }
+}
+
+/// The names that `block` assigns to.
+fn assigned<'a>(src: &str, block: Node<'a>) -> Vec<(String, Node<'a>)> {
+    let mut all = Vec::new();
+    crate::preorder(block, |x| {
+        if x.kind() == "assignment_expression"
+            && let Some(l) = x.child_by_field_name("left")
+            && l.kind() == "identifier"
+        {
+            all.push((text(l, src).to_string(), l));
+        }
+        true
+    });
+    all
 }
 
 /// The locals the statements of `block` declare, with their names.

@@ -10,7 +10,7 @@ mod exceptions;
 mod numbers;
 mod values;
 
-use super::ast::{Lazy, first_named, is_method, types_around};
+use super::ast::{Lazy, first_named, is_method, types_around, variables};
 use super::{Rule, Violation, at, is_empty_block, quoted};
 use crate::text;
 use conditions::{
@@ -29,7 +29,7 @@ use numbers::{
 use std::collections::HashSet;
 use tree_sitter::Node;
 use values::{
-    duplicate_set_value, empty_element, modified_while_iterating, regex_pattern,
+    duplicate_set_value, empty_element, local_called, modified_while_iterating, regex_pattern,
     remove_all_on_self, string_format, string_left_shift,
 };
 
@@ -436,6 +436,15 @@ pub(super) const LATE_RULES: &[Rule] = &[
         good: "def day = sh(script: \"echo \\$(date +%F)\", returnStdout: true)",
         fixable: false,
     },
+    Rule {
+        name: "LocalVariableCalled",
+        default: true,
+        description: "a call by the name of a local variable that holds no closure: `keyAlias keyAlias` or `keyAlias(x)` after `def keyAlias = System.getenv('KEY_ALIAS')`",
+        why: "Groovy takes the name for the variable, not for the method or the setting of a build script, and calls `call` on its value. It fails with `No signature of method: java.lang.String.call()`, or with a NullPointerException when the variable is null. In the signing block of an Android build that often shows only when a release is built. Reported when the variable holds a string, number, boolean, list or map, or is the only argument itself. Rename the variable. A rule of groovyfmt's own.",
+        bad: "release {\n    def keyAlias = System.getenv('KEY_ALIAS')\n    keyAlias keyAlias\n}",
+        good: "release {\n    def releaseAlias = System.getenv('KEY_ALIAS')\n    keyAlias releaseAlias\n}",
+        fixable: false,
+    },
 ];
 
 /// The node kinds `check` looks at.
@@ -472,6 +481,9 @@ pub(super) const KINDS: &[&str] = &[
     "for_in_statement",
     "field_declaration",
     "argument_list",
+    "command_chain",
+    "expression_statement",
+    "local_variable_declaration",
     "list_literal",
     "map_literal",
     // with some of the above, `ast::TYPES`
@@ -520,6 +532,11 @@ pub(super) fn check<'a>(
     let mut chained = HashSet::new();
     let mut concurrent = None;
     let around = std::cell::LazyCell::new(|| types_around(nodes));
+    let declared = std::cell::LazyCell::new(|| {
+        let of_locals = |d: &&Node| d.kind() == "local_variable_declaration";
+        let all = nodes.iter().filter(of_locals).flat_map(|d| variables(*d));
+        all.map(|(name, _)| text(name, src)).collect::<HashSet<_>>()
+    });
     let pipeline = std::cell::LazyCell::new(|| super::jenkins::is_pipeline(path, tree));
     // the methods around the node that may not return a value; `None` once looked through
     let mut voids: Vec<(usize, Option<Node>)> = Vec::new();
@@ -637,7 +654,14 @@ pub(super) fn check<'a>(
                 _ => {}
             },
             "spaceship_expression" => two_constants(src, n, v),
+            "command_chain" => local_called(src, tree, n, &declared, v),
+            "expression_statement"
+                if n.named_child(0).is_some_and(|e| e.kind() == "identifier") =>
+            {
+                local_called(src, tree, n, &declared, v);
+            }
             "method_invocation" => {
+                local_called(src, tree, n, &declared, v);
                 // `x.removeAll(y)`, `x.equals(y)`, `x.compareTo(y)`
                 let method = n
                     .child_by_field_id(f.function)
@@ -1049,6 +1073,71 @@ mod tests {
                 rules(own, "JenkinsEnvBooleanComparison").is_empty(),
                 "{own}"
             );
+        }
+    }
+
+    #[test]
+    fn local_variable_called() {
+        let src = "release {
+    def keyAlias = System.getenv('A')
+    def (a, b) = [1, 2]
+    def keyPassword = props['x'] ?: System.getenv('X')
+    String storePassword = props.x
+    def filters = (project.findProperty('filters') ?: 'arm64')
+    def other = props.other
+    def text = \"v$a\", last = other
+    if (keyAlias) {
+        keyAlias keyAlias //!
+        keyAlias(keyAlias) //!
+        keyAlias 'x' //!
+        keyAlias { it }
+        keyPassword keyPassword //!
+        storePassword storePassword //!
+        filters(*filters) //!
+        other other //!
+        text(1) //!
+        this.keyAlias keyAlias
+        delegate.keyAlias(keyAlias)
+        keyAlias = other
+        other 'x'
+        last 'x'
+        a a
+        storeFile file(keyAlias)
+        keyAlias
+    }
+}
+";
+        let expected: Vec<usize> = (src.lines().enumerate())
+            .filter(|(_, l)| l.ends_with("//!"))
+            .map(|(i, _)| i + 1)
+            .collect();
+        // assigned again, `keyAlias` may hold a closure: only the calls with itself stay
+        let sure = |l: &usize| *l != 12;
+        let kept: Vec<usize> = expected.iter().copied().filter(sure).collect();
+        assert_eq!(rules(src, "LocalVariableCalled"), kept);
+        let once = src.replace("        keyAlias = other\n", "\n");
+        assert_eq!(rules(&once, "LocalVariableCalled"), expected);
+        for fine in [
+            "def f = { it }\nf 1\nf(f)\n",
+            "def f = (x) -> x\nf(f)\n",
+            "def f = this.&g\nf(f)\n",
+            "Closure f = make()\nf(f)\n",
+            "def name = name('x')\n",
+            "String name = name('x')\n",
+            "String name = 'a'\ndef m() { name('x') }\n",
+            "def name = 'a'\nxs.each { name -> name(name) }\n",
+            "def f() {\n    name('x')\n    def name = 'a'\n}\n",
+            "def name = null\nname = { it }\nname('x')\n",
+            "def name = 'a'\nx.name('b')\nx.name name\nnew name(name)\n",
+            "if (a) { def name = 'x' }\nname name\n",
+            "def name = 'x'\nname\n",
+            "def name = 'x'\nname()\n",
+            "def i = 1, j = 2\ndef s = \"<${i; j}>\"\n",
+            "import static org.hamcrest.CoreMatchers.*\ndef x = 42\nx equalTo(42)\n",
+            "def pets = []\nwhere { pets { age > 5 } }\n",
+            "def f = A::new\nf(f)\n",
+        ] {
+            assert!(rules(fine, "LocalVariableCalled").is_empty(), "{fine}");
         }
     }
 

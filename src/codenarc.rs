@@ -2175,6 +2175,7 @@ mod tests {
                         | "ModifiedWhileIterating"
                         | "DuplicateCondition"
                         | "AssertMessageAsCondition"
+                        | "LocalVariableCalled"
                 );
             assert_eq!(known(r.name), !ours, "{}", r.name);
         }

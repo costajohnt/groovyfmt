@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- LocalVariableCalled, on by default: `keyAlias keyAlias` after `def keyAlias = System.getenv('KEY_ALIAS')`, as in the signing block of an Android build, calls the variable and not the setting, and the build fails with `No signature of method: java.lang.String.call()`. A run that passed before can fail with this version if it reports something.
+
 ## 0.41.0 (2027-01-01)
 
 ### Added
