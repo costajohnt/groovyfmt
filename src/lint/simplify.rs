@@ -282,9 +282,7 @@ fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
             .any(|b| cx.is_jdk(t, "java.lang", b))
     };
     let root_type = match root.kind() {
-        "object_creation_expression" => {
-            root.child_by_field_name("type").map(|t| text(t, cx.src))
-        }
+        "object_creation_expression" => root.child_by_field_name("type").map(|t| text(t, cx.src)),
         "identifier" => {
             let name = text(root, cx.src);
             cx.shorter()
