@@ -2161,6 +2161,7 @@ mod tests {
                 || matches!(
                     r.name,
                     "UnusedSuppression"
+                        | "DateFormatWeekYear"
                         | "Groovy24EmptyElement"
                         | "StringLeftShiftDiscarded"
                         | "NegatedInCheck"

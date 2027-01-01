@@ -434,7 +434,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     let mut kept = std::collections::HashSet::new();
     // the nodes each of basic, unused and imports looks at, in preorder
     let mut by_module: [Vec<Node>; 7] = Default::default();
-    let more = base.themes.needs_more();
+    let more = base.themes.needs_more_in(src);
     for (i, (&n, &(kind, m))) in nodes.iter().zip(&about).enumerate() {
         if m == 0 {
             continue;

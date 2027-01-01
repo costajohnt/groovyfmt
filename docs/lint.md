@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 419 rules, 89 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 420 rules, 90 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -560,6 +560,7 @@ Where these differ from CodeNarc on purpose:
 | ClassForName | off | `Class.forName(...)` |
 | CollectAllIsDeprecated | off | `xs.collectAll { }`, in a file with no `collectAll` of its own |
 | ConfusingMultipleReturns | off | `def a, b = 1`, which sets only `b`; not with a type, `int i, n = 0` |
+| DateFormatWeekYear | on | `YYYY` in a date pattern with a month and a day, or in one for `SimpleDateFormat`, `ofPattern` or `format`, and no week in it. Not where the file uses Joda-Time. Not a CodeNarc rule |
 | ExplicitGarbageCollection | off | `System.gc()`, `System.runFinalization()` or `Runtime.runtime.gc()` |
 | GStringAsMapKey | off | a map key with something interpolated (`["$name": 1]`) |
 | GStringExpressionWithinString | off | `${...}` in a string in single quotes, not in an annotation |

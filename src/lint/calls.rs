@@ -51,6 +51,15 @@ pub(super) const RULES: &[Rule] = &[
         fixable: false,
     },
     Rule {
+        name: "DateFormatWeekYear",
+        default: true,
+        description: "`YYYY` in a date pattern with a month and a day, or in one for `SimpleDateFormat`, `ofPattern` or `format`, and no week in it",
+        why: "`Y` is the year that the week belongs to. In the last days of December or the first of January that can be another year: with the week rules of the US, 2026-12-29 comes out as 2027-12-29. Write `yyyy`. A rule of groovyfmt's own.",
+        bad: "def day = new Date().format('YYYY-MM-dd')",
+        good: "def day = new Date().format('yyyy-MM-dd')",
+        fixable: false,
+    },
+    Rule {
         name: "ExplicitGarbageCollection",
         default: false,
         description: "`System.gc()`, `System.runFinalization()` or `Runtime.runtime.gc()`",
@@ -673,6 +682,71 @@ pub(super) fn entry(n: Node, v: &mut Vec<Violation>) {
     }
 }
 
+/// DateFormatWeekYear. A pattern with `YYYY`, `MM` and `dd` is one of Java's wherever it is:
+/// others, such as Oracle's or Moment's, write the day `DD`. One without a day must be passed
+/// to a method that takes Java's. Joda-Time's `Y` is the year of the era.
+pub(super) fn week_year(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let raw = text(n, cx.src);
+    if !raw.contains("YY") || has_interpolation(n) || cx.src.contains("org.joda.time") {
+        return;
+    }
+    let mut letters = String::new();
+    // between single quotes is text, such as the `T` in `yyyy-MM-dd'T'HH:mm`
+    for (i, part) in raw
+        .trim_matches(['"', '\'', '/', '$'])
+        .split('\'')
+        .enumerate()
+    {
+        if i % 2 == 0 {
+            letters.extend(
+                part.trim_end_matches('\\')
+                    .chars()
+                    .filter(|c| c.is_alphabetic()),
+            );
+        }
+    }
+    let has = |c: char| letters.contains(c);
+    if !letters
+        .chars()
+        .all(|c| "GyYMLdDEaHhKkmsSnXxzZV".contains(c))
+    {
+        return;
+    }
+    if (has('M') && has('d')) || takes_pattern(cx, n) {
+        v.push(at(
+            n,
+            "DateFormatWeekYear",
+            "YYYY is the year of the week, which can be another around New Year; write yyyy".into(),
+        ));
+    }
+}
+
+/// Whether `n` is the first argument of a call that takes a date pattern of Java's.
+fn takes_pattern(cx: &Cx, n: Node) -> bool {
+    let Some(call) = cx
+        .parent(n)
+        .filter(|p| p.kind() == "argument_list" && named(*p).first() == Some(&n))
+        .and_then(|p| cx.parent(p))
+    else {
+        return false;
+    };
+    if call.kind() == "object_creation_expression" {
+        return call
+            .child_by_field_name("type")
+            .is_some_and(|t| cx.is_jdk(&type_name(cx.src, t), "java.text", "SimpleDateFormat"));
+    }
+    let Some(f) = call.child_by_field_name("function") else {
+        return false;
+    };
+    let name = f
+        .child_by_field_name("field")
+        .or_else(|| f.child_by_field_name("property"));
+    name.is_some_and(|m| matches!(text(m, cx.src), "format" | "ofPattern" | "appendPattern"))
+        // `String.format('YY', a)`
+        && f.child_by_field_name("object")
+            .is_none_or(|o| text(o, cx.src) != "String")
+}
+
 /// GStringExpressionWithinString. CodeNarc also reports `"\${x}"`, where the escape shows it
 /// is meant; groovyfmt doesn't.
 pub(super) fn string(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
@@ -894,6 +968,42 @@ mod tests {
         let v = lint("f(1l + 2)\n").unwrap();
         let fix = v[0].fix.clone().unwrap();
         assert_eq!((fix.range, fix.with.as_str()), (2..4, "1L"));
+    }
+
+    #[test]
+    fn week_years() {
+        let src = "d.format('YYYY-MM-dd') //!
+def p = a ? 'MMdd' : \"YYYYMMdd\" //!
+DAYS(of('YYYYMMddHHmmssSSS')) //!
+d.format(\"YYYY-MM-dd'T'HH:mm:ssX\") //!
+d.format('YYYY-MM-dd\\'T\\'HH:mm') //!
+new SimpleDateFormat('YYYY/MM') //!
+DateTimeFormatter.ofPattern('MMM YYYY', Locale.US) //!
+d?.format('YYYY', zone) //!
+@JsonFormat(pattern = 'dd.MM.YYYY') def e //!
+d.format('yyyy-MM-dd')
+d.format(\"YYYY-'W'ww\")
+d.format('YYYY-ww-dd')
+to_date(x, 'YYYY-MM-DD')
+new SimpleDateFormat('YYYYMMDDHHmm') //!
+final P = 'DD/MM/YYYY HH:mm:ss'
+def q = 'YYYY-MM'
+def s = 'Use YYYY-MM-dd'
+d.format(\"YYYY-MM-dd $a\")
+String.format('YY', a)
+f('YYYY')
+'YY'.format(a)
+";
+        let expected: Vec<usize> = src
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.ends_with("//!"))
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert_eq!(lines(src, "DateFormatWeekYear"), expected);
+        let joda =
+            "import org.joda.time.format.DateTimeFormat\nDateTimeFormat.forPattern('YYYY-MM-dd')\n";
+        assert_eq!(lines(joda, "DateFormatWeekYear"), []);
     }
 
     #[test]
