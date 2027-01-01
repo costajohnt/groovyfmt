@@ -817,8 +817,8 @@ mod tests {
     fn assignments() {
         let src = "x = x\na.b = a.b\nthis.x = x\nx = y\na[0] = a[0]\nxs.findAll { it = 1 }\nxs.find { it.a.b = 1 }\nxs.any { x -> x.a = 1 }\nxs.each { it.a = 1 }\nxs.any { x -> y.a = 1 }\nxs.any { it.xs.each { it.a = 1 } }\nxs.any { x -> x.ys.each { x.a = 1 } }\nxs.any { it.a == 1 }\nx += x\nxs.find { it.@a = 1 && it.b }\nxs.filter { it.a = 1 }\n";
         assert_eq!(lines(src, "UnnecessarySelfAssignment"), vec![1, 2]);
-        let src = "state.a = state.a\natomicState.a.b = atomicState.a.b\nstate = state\ndef f(state) {\n    state.a = state.a\n}\n";
-        assert_eq!(lines(src, "UnnecessarySelfAssignment"), vec![3, 5]);
+        let saved = "state.a = state.a\natomicState.a.b = atomicState.a.b\nstate = state\ndef f(state) {\n    state.a = state.a\n}\n";
+        assert_eq!(lines(saved, "UnnecessarySelfAssignment"), vec![3, 5]);
         assert_eq!(
             lines(src, "ParameterAssignmentInFilterClosure"),
             vec![6, 7, 8, 15]

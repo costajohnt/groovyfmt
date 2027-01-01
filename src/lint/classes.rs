@@ -485,7 +485,10 @@ fn changes_list(cx: &Cx, x: Node) -> Option<&'static str> {
         [] => true,
         [how] => {
             !matches!(text(how, cx.src), "false" | "Boolean.FALSE")
-                && !matches!(how.kind(), "string_literal" | "list_literal" | "map_literal")
+                && !matches!(
+                    how.kind(),
+                    "string_literal" | "list_literal" | "map_literal"
+                )
                 && !list.to_ascii_lowercase().ends_with("sorter")
         }
         [change, _] => matches!(text(change, cx.src), "true" | "Boolean.TRUE"),
