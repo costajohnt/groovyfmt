@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Syntax errors in `.groovyfmt.toml` now include the line number.
+
 ## 0.40.0 (2026-12-31)
 
 ### Added

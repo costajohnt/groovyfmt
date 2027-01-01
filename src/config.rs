@@ -155,9 +155,17 @@ impl Config {
     /// break an older binary reading the same config, unless `STRICT`.
     fn parse_noting(text: &str) -> Result<(Config, Vec<String>), String> {
         let mut ignored = Vec::new();
-        let table: toml::Table = text
-            .parse()
-            .map_err(|e: toml::de::Error| e.message().to_string())?;
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            let Some(span) = e.span() else {
+                return e.message().to_string();
+            };
+            let line = 1 + text
+                .bytes()
+                .take(span.start)
+                .filter(|&b| b == b'\n')
+                .count();
+            format!("line {line}: {}", e.message())
+        })?;
         let mut cfg = Config::default();
         for (key, value) in &table {
             match (key.as_str(), value) {
@@ -1079,6 +1087,14 @@ severity = "info"
         let e = Config::load(&big).unwrap_err();
         assert!(e.contains("too large"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn toml_errors_name_the_line() {
+        let duplicate = Config::parse("indent = 2\n\n# override\nindent = 4\n").unwrap_err();
+        assert_eq!(duplicate, "line 4: duplicate key");
+        let boolean = Config::parse("# café\r\n[lint]\r\nDeadCode = treu").unwrap_err();
+        assert!(boolean.starts_with("line 3: invalid boolean"), "{boolean}");
     }
 
     #[test]
