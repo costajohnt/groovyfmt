@@ -499,13 +499,13 @@ fn declared<'t>(cx: &Cx, n: Node<'t>, v: &mut Vec<Violation>) {
                 changes_list(cx, unparen(on))
             });
             if let Some(rule) = rule {
-                let name = if rule == "AssignCollectionSort" {
+                let call = if rule == "AssignCollectionSort" {
                     "sort"
                 } else {
                     "unique"
                 };
                 let message =
-                    format!("{name}() changes the list itself; {name}(false) makes a new one");
+                    format!("{call}() changes the list itself; {call}(false) makes a new one");
                 v.push(at(name.unwrap_or(n), rule, message));
             }
         }
