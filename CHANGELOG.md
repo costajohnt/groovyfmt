@@ -5,6 +5,7 @@
 ### Fixed
 
 - ParameterAssignmentInFilterClosure also reports `find { it.name = other.name && it.type == other.type }`, where the same property is on both sides of the `=`.
+- Fewer false alarms from four rules that are off by default. UnnecessaryBooleanExpression leaves `f(!null as Type)` alone, a Spock argument; UnnecessarySelfAssignment `state.x = state.x`, which saves state on Hubitat; UnusedObject a `new` in a `try` with a `catch`; AssignCollectionSort and AssignCollectionUnique a `sort` or `unique` that isn't Groovy's.
 
 ## 0.39.0 (2026-12-31)
 

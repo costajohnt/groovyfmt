@@ -581,10 +581,10 @@ Where these differ from CodeNarc on purpose:
 
 Where these differ from CodeNarc on purpose:
 
-- UnnecessaryBooleanExpression leaves a row of a Spock data table (`1 || 2`) alone, and `!null` as an argument, which a Spock interaction uses.
+- UnnecessaryBooleanExpression leaves a row of a Spock data table (`1 || 2`) alone, and `!null` or `!null as Type` as an argument, which a Spock interaction uses.
 - ParameterAssignmentInFilterClosure leaves `filter { }` alone, which in Gradle sets up a test filter, and sees an assignment to an attribute (`it.@name = 'x'`).
-- UnnecessarySelfAssignment leaves `def x = x` alone, which copies a field or a script variable.
-- UnusedObject and UnusedArray leave the last statement of a block alone, which may be its value, and the body without braces of an `if` or a loop. UnusedObject also leaves `new Node(parent, 'name')` alone, as a `Node` adds itself to its parent.
+- UnnecessarySelfAssignment leaves `def x = x` alone, which copies a field or a script variable, and `state.x = state.x`, which saves a change inside `x` on Hubitat and SmartThings.
+- UnusedObject and UnusedArray leave the last statement of a block alone, which may be its value, and the body without braces of an `if` or a loop. UnusedObject also leaves `new Node(parent, 'name')` alone, as a `Node` adds itself to its parent, and a statement of a `try` with a `catch`, which finds out whether the arguments are valid.
 - GStringExpressionWithinString leaves `"\${x}"` alone, where the escape shows that it is meant.
 - LongLiteralWithLowerCaseL sees a literal anywhere, not only at the end of a line.
 
@@ -903,7 +903,7 @@ Where they differ from CodeNarc on purpose:
 - A class of the JDK counts by its full name too (`java.util.Optional`, `java.lang.System`), and doesn't where the file imports another class of that name. NoJavaUtilDate also reports where the file imports `java.util.Date`, and looks at the arguments of calls.
 - AbstractClassWithPublicConstructor and PublicMethodsBeforeNonPublicMethods don't count a member with `@PackageScope` as public.
 - AbstractClassWithoutAbstractMethod looks at the last part of a parent's name: `extends a.AbstractJob` is left alone. A trait declared `abstract` isn't a class.
-- AssignCollectionSort and AssignCollectionUnique leave out a call without an object or on `this` or `super`, and one on a class (`Sorter.sort(a)`). `Boolean.FALSE` counts as `false` for both.
+- AssignCollectionSort and AssignCollectionUnique leave out a call without an object or on `this` or `super`, and one on a class (`Sorter.sort(a)`). `Boolean.FALSE` counts as `false` for both. A call with two arguments counts only with `true` first, as in Groovy, and one with a string, a list or a map, or on a `sorter`, sorts something else.
 - EmptyMethodInAbstractClass and MissingOverrideAnnotation leave out static methods, which can't be overridden.
 - The Jdbc rules report a name once for each place it is written, in a static import, a type argument, an array and a `catch` too.
 - MissingOverrideAnnotation leaves out a method with default values unless all the methods the compiler makes of it override one. It also leaves out `setup()`, `cleanup()`, `setupSpec()` and `cleanupSpec()` of a Spock spec, which run in addition to those of the parent.

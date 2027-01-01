@@ -480,10 +480,21 @@ fn changes_list(cx: &Cx, x: Node) -> Option<&'static str> {
         && !matches!(list, "this" | "super")
         && !list.starts_with(char::is_uppercase);
     let arguments = arguments(x);
-    let copies = arguments
-        .first()
-        .is_some_and(|a| matches!(text(*a, cx.src), "false" | "Boolean.FALSE"));
-    (is_variable && arguments.len() <= 2 && !copies).then_some(rule)
+    // with two arguments, the first says whether to change the list
+    let changes = match arguments[..] {
+        [] => true,
+        [how] => {
+            !matches!(text(how, cx.src), "false" | "Boolean.FALSE")
+                && !matches!(
+                    how.kind(),
+                    "string_literal" | "list_literal" | "map_literal"
+                )
+                && !list.to_ascii_lowercase().ends_with("sorter")
+        }
+        [change, _] => matches!(text(change, cx.src), "true" | "Boolean.TRUE"),
+        _ => false,
+    };
+    (is_variable && changes).then_some(rule)
 }
 
 /// AssignCollectionSort and AssignCollectionUnique, on a declaration of variables.
@@ -1696,7 +1707,7 @@ interface O { O a = null }
         let rule = "AssignCollectionSort";
         let src = "def a = b.sort() //!
 List c = b.sort { it } //!
-final d = (b?.sort(x, y)) //!
+final d = (b?.sort(true, y)) //!
 def e = b*.sort() //!
 def f = b.sort().first() //!
 def g = b.sort(true) { it } //!
@@ -1713,6 +1724,10 @@ def s = sort()
 def t = this.sort()
 def u = Collections.sort(b)
 def v = b.sort(1, 2, 3)
+def y = service.sort(b, 'name')
+def z = b.sort('name')
+def aa = sorter.sort(b)
+def ab = nameSorter.sort(b)
 b.sort()
 v = b.sort()
 def w = b.toSorted()
