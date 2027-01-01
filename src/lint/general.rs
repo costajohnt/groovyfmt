@@ -124,7 +124,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "AssignmentInConditional",
         default: true,
-        description: "`=` where `==` was probably meant, in an if condition (`while (x = next())` is a common idiom, so loops are exempt, and so is an assignment in extra parentheses)",
+        description: "`=` where `==` was probably meant, in an if condition (`while (x = next())` is a common idiom, so loops are exempt, and so are an assignment in extra parentheses and one of a match, `if (m = s =~ re)`)",
         why: "`if (x = 1)` assigns, and the condition is the assigned value; `==` was almost always meant. Wrap it in extra parentheses if the assignment is deliberate.",
         bad: "if (status = 'FAILED') {\n    alert()\n}",
         good: "if (status == 'FAILED') {\n    alert()\n}",
@@ -1054,12 +1054,14 @@ pub(super) fn has_interpolation(n: Node) -> bool {
 }
 
 /// AssignmentInConditional. Extra parentheses, `if ((m = re.matcher(s)))`, mark the
-/// assignment as meant, as with GCC's -Wparentheses and ESLint's no-cond-assign.
+/// assignment as meant, as with GCC's -Wparentheses and ESLint's no-cond-assign. So does a
+/// match, `if (m = s =~ re)`: the code goes on to read its groups.
 fn assignment_in_condition(n: Node, v: &mut Vec<Violation>) {
     if let Some(c) = n.child_by_field_name("condition")
         && c.kind() == "assignment_expression"
         && c.child_by_field_name("operator")
             .is_some_and(|o| o.kind() == "=")
+        && !c.child_by_field_name("right").is_some_and(is_match)
     {
         v.push(at(
             c,
@@ -1067,6 +1069,16 @@ fn assignment_in_condition(n: Node, v: &mut Vec<Violation>) {
             "Assignment used as the if condition; did you mean ==?".into(),
         ));
     }
+}
+
+/// `s =~ re`, in parentheses or not.
+fn is_match(mut n: Node) -> bool {
+    while n.kind() == "parenthesized_expression"
+        && let Some(inner) = n.named_child(0)
+    {
+        n = inner;
+    }
+    n.kind() == "regex_find_expression"
 }
 
 /// EmptyIfStatement, EmptyElseBlock, ConstantIfExpression, AssignmentInConditional.

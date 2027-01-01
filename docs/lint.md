@@ -316,7 +316,7 @@ They match what Java's do, but for five things:
 | EmptyForStatement | on | a `for` loop with an empty block; not a `for (;;)` loop whose condition calls, assigns or increments, or whose update calls or reads a field (`n = n.next`; counting, `i += 1`, isn't work), as for `while`, and not a for-in loop over anything but a literal (`for (d in data) {}` may be draining an iterator) |
 | DuplicateMapKey | on | a map literal with the same constant key twice (`a:` and `'a':` count as the same); the later entry wins |
 | DuplicateCaseStatement | on | two `case` labels for the same constant (`'a'` and `"a"` count as the same) |
-| AssignmentInConditional | on | `if (x = 1)`, where `==` was probably meant; `while (x = next())` is a common idiom and is exempt, and so is an assignment in extra parentheses, `if ((m = re.matcher(s)))` |
+| AssignmentInConditional | on | `if (x = 1)`, where `==` was probably meant; `while (x = next())` is a common idiom and is exempt, and so are an assignment in extra parentheses, `if ((m = re.matcher(s)))`, and one of a match, `if (m = s =~ re)` |
 | AssertMessageAsCondition | on | `assert 'marge', person.name`, where a string or number is the condition and the value to check is only the message, so nothing is checked; not one whose message is a text, `assert 1, 'todo'`, nor `assert false, e.message` |
 | ConstantIfExpression | on | an `if` whose condition is a literal, so one branch never runs |
 | UnnecessaryGString | off | a double-quoted string with nothing to interpolate (noisy where double quotes are the house style). Fixable |
