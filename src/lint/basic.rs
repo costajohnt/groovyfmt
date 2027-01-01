@@ -1090,7 +1090,7 @@ mod tests {
         keyAlias keyAlias //!
         keyAlias(keyAlias) //!
         keyAlias 'x' //!
-        keyAlias { it } //!
+        keyAlias { it }
         keyPassword keyPassword //!
         storePassword storePassword //!
         filters(*filters) //!
@@ -1112,7 +1112,7 @@ mod tests {
             .map(|(i, _)| i + 1)
             .collect();
         // assigned again, `keyAlias` may hold a closure: only the calls with itself stay
-        let sure = |l: &usize| ![12, 13].contains(l);
+        let sure = |l: &usize| *l != 12;
         let kept: Vec<usize> = expected.iter().copied().filter(sure).collect();
         assert_eq!(rules(src, "LocalVariableCalled"), kept);
         let once = src.replace("        keyAlias = other\n", "\n");
@@ -1131,6 +1131,11 @@ mod tests {
             "def name = 'a'\nx.name('b')\nx.name name\nnew name(name)\n",
             "if (a) { def name = 'x' }\nname name\n",
             "def name = 'x'\nname\n",
+            "def name = 'x'\nname()\n",
+            "def i = 1, j = 2\ndef s = \"<${i; j}>\"\n",
+            "import static org.hamcrest.CoreMatchers.*\ndef x = 42\nx equalTo(42)\n",
+            "def pets = []\nwhere { pets { age > 5 } }\n",
+            "def f = A::new\nf(f)\n",
         ] {
             assert!(rules(fine, "LocalVariableCalled").is_empty(), "{fine}");
         }

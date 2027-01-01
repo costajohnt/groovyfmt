@@ -1,8 +1,8 @@
 //! Rules on strings, lists, sets and maps.
 
 use super::super::ast::{
-    Lazy, call, call_args, called_method, first_named, is_comment, is_path, named, only_named, operator,
-    plain_quoted, unparen, variables,
+    Lazy, call, call_args, called_method, first_named, is_comment, is_path, named, only_named,
+    operator, plain_quoted, unparen, variables,
 };
 use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use super::conditions::plain_subject;
@@ -144,12 +144,7 @@ pub(super) fn string_local<'a>(
 /// before it, walking out through blocks and closures (whose parameters shadow it). `None` too
 /// when it is further out than any real code nests, so that each name in deep code doesn't go
 /// through all around it.
-fn local<'a>(
-    src: &str,
-    tree: &Lazy<'a>,
-    at: Node,
-    name: &str,
-) -> Option<(Node<'a>, Node<'a>)> {
+fn local<'a>(src: &str, tree: &Lazy<'a>, at: Node, name: &str) -> Option<(Node<'a>, Node<'a>)> {
     const MOST: usize = 200;
     let named = |x: Option<Node>| x.is_some_and(|x| text(x, src) == name);
     let mut before = at.start_byte();
@@ -232,16 +227,19 @@ pub(super) fn local_called<'a>(
         return;
     }
     let args = if n.kind() == "method_invocation" {
-        let mut args = call_args(n).map(named).unwrap_or_default();
-        args.extend(n.child_by_field_name("closure"));
-        args
+        call_args(n).map(named).unwrap_or_default()
     } else {
         // a bare `name` is a statement without arguments
-        let Some(c) = call(n, tree).filter(|c| !c.args.is_empty() || c.body.is_some()) else {
-            return;
-        };
-        c.args.into_iter().chain(c.body).collect()
+        call(n, tree).map(|c| c.args).unwrap_or_default()
     };
+    // `x equalTo(42)` is a condition of Spock's with a matcher, `pets { age > 5 }` one of a where
+    // query of Grails', and `"${i; j}"` two statements
+    let Some(&first) = args.first().filter(|_| !src.contains("amcrest")) else {
+        return;
+    };
+    if first.kind() == "closure" || src[callee.end_byte()..first.start_byte()].contains(';') {
+        return;
+    }
     let Some((scope, d)) = local(src, tree, n, name) else {
         return;
     };
@@ -251,8 +249,15 @@ pub(super) fn local_called<'a>(
         .and_then(|(_, value)| value);
     let ty = d.child_by_field_name("type").map(|t| text(t, src));
     let itself = matches!(args[..], [a] if text(a, src).trim_start_matches('*') == name);
-    let is_closure =
-        value.is_some_and(|x| matches!(unparen(x).kind(), "closure" | "lambda_expression" | "method_reference"));
+    let is_closure = value.is_some_and(|x| {
+        matches!(
+            unparen(x).kind(),
+            "closure"
+                | "lambda_expression"
+                | "method_pointer_expression"
+                | "method_reference_expression"
+        )
+    });
     let plain = match ty {
         Some(t) => matches!(
             t,
@@ -291,9 +296,9 @@ fn never_callable(src: &str, n: Node) -> bool {
         "elvis_expression" => any(["value", "default"]),
         "ternary_expression" => any(["consequence", "alternative"]),
         "method_invocation" => {
-            n.child_by_field_name("function").is_some_and(|f| {
-                matches!(text(f, src), "System.getenv" | "System.getProperty")
-            }) && call_args(n).is_some_and(|a| !named(a).is_empty())
+            n.child_by_field_name("function")
+                .is_some_and(|f| matches!(text(f, src), "System.getenv" | "System.getProperty"))
+                && call_args(n).is_some_and(|a| !named(a).is_empty())
                 || matches!(
                     called_method(src, n),
                     Some("toString" | "toInteger" | "toBoolean" | "trim")
