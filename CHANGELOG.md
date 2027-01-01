@@ -6,6 +6,19 @@
 
 - The Jenkins rules report more of what a Jenkins controller rejects: an empty `script` or `expression` block, an option that `docker`, `dockerfile` or `node` doesn't have or that has no value or two, `parallel branches` in `steps`, a method call on an object, a block or a step such as `node` as an argument in `options`, `triggers` and `parameters`, an option with a block, anything but `lib('name')` in `libraries`, `"${name}" 'x'` in `steps`, a computed argument name, a whole number too big for a `long`, `A = -B` in `environment`, and a `pipeline { }` in the block of any step.
 
+### Changed
+
+- Eight rules that are off by default no longer report code that is fine. CodeNarc reports it.
+  - FactoryMethodName: a name in quotes, such as the Spock feature `def "build works"()`.
+  - BitwiseOperatorInConditional: a test of bits, `(flags & MASK) != 0` or `flags & 0x01`.
+  - ConfusingMultipleReturns: a declaration with a type, `int i, n = 0`.
+  - ChainedTest: a `test...()` whose result is used, as a test has none.
+  - GetterMethodCouldBeProperty: a default method of an interface, which can't have properties.
+  - UnnecessaryModOne: `x % 1` where `x` may be a decimal.
+  - BrokenOddnessCheck: a `size()` or `length()`, never negative.
+  - GrailsServletContextReference: `servletContext.contextPath`, `getResource(...)` and the like.
+- AssignCollectionSort and AssignCollectionUnique say that the call changes the list itself. They spoke of a second name for it, which `list.sort().first()` doesn't give.
+
 ## 0.38.0 (2026-12-31)
 
 ### Added

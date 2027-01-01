@@ -44,7 +44,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ConfusingMultipleReturns",
         default: false,
-        description: "`def a, b = 1`, which sets only `b`",
+        description: "`def a, b = 1`, which sets only `b`; not `int a, b = 1`",
         why: "It reads as if both were set, or as a slip for `def (a, b) = [1, 2]`. `a` is null.",
         bad: "def width, height = 10",
         good: "def (width, height) = [10, 10]",
@@ -658,13 +658,15 @@ pub(super) fn string(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// ConfusingMultipleReturns: a declaration of several variables on one line of which the last
-/// is set, and for fields none of the others.
+/// is set, and for fields none of the others. One with a type, `int i, n = 0`, can't be a slip
+/// for `def (a, b) = [1, 2]`.
 pub(super) fn declaration(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let all = variables(n);
     let Some((last, before)) = all.split_last().filter(|(_, b)| !b.is_empty()) else {
         return;
     };
     if last.1.is_none()
+        || n.child_by_field_name("type").is_some()
         || before[0].0.start_position().row != last.0.start_position().row
         || (n.kind() == "field_declaration" && before.iter().any(|(_, value)| value.is_some()))
     {
@@ -857,12 +859,12 @@ mod tests {
 
     #[test]
     fn declarations_of_several() {
-        let src = "def a, b = 1\ndef c = 1, d = 2\ndef e, f\ndef g,\n  h = 1\nclass A {\n  int i, j = 1\n  int k = 1, l, m = 2\n}\ndef (n, o) = [1, 2]\n";
+        let src = "def a, b = 1\ndef c = 1, d = 2\ndef e, f\ndef g,\n  h = 1\nclass A {\n  def i, j = 1\n  def k = 1, l, m = 2\n  int p, q = 1\n}\ndef (n, o) = [1, 2]\n";
         assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1, 7]);
         // names that have no declarator of their own (#426)
-        let src = "Foo a, b = 1\nint c, d\n";
+        let src = "final a, b = 1\nFoo c, d = 1\nint e, f\n";
         assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1]);
-        let src = "Object a = 1, b, c = 2\nint d = 1, e = 2\nObject f = 1, g\n";
+        let src = "def a = 1, b, c = 2\nObject h = 1, i, j = 2\ndef d = 1, e = 2\ndef f = 1, g\n";
         assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1]);
     }
 

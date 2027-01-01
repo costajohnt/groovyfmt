@@ -23,7 +23,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ChainedTest",
         default: false,
-        description: "a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares and that can't be a test",
+        description: "a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares and that can't be a test, nor one whose result is used",
         why: "A test that calls another fails with it, and runs it a second time. What they share can be a method that isn't a test.",
         bad: "class CartTest {\n    void testAdd() {\n        assert cart.add('a')\n    }\n\n    void testRemove() {\n        testAdd()\n        assert cart.remove('a')\n    }\n}",
         good: "class CartTest {\n    void testAdd() {\n        assert cart.add('a')\n    }\n\n    void testRemove() {\n        cart.add('a')\n        assert cart.remove('a')\n    }\n}",
@@ -542,7 +542,15 @@ fn equals_constant(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<V
 }
 
 fn chained(cx: &Cx, n: Node, name: &str, v: &mut Vec<Violation>) {
-    if arguments(n).is_empty() && looks_at(cx, "ChainedTest", in_test(cx)) && !is_helper(cx, name) {
+    // a test has no result to use: `testData().size()` and `x = testStep()` call helpers
+    let alone = cx
+        .parent(n)
+        .is_none_or(|p| p.kind() == "expression_statement");
+    if arguments(n).is_empty()
+        && alone
+        && looks_at(cx, "ChainedTest", in_test(cx))
+        && !is_helper(cx, name)
+    {
         v.push(at(
             n,
             "ChainedTest",
@@ -1019,6 +1027,12 @@ mod tests {
                 "testA",
                 "\"test$a\"()",
                 "b.'test a'()",
+                "testA().b()",
+                "x = testA()",
+                "def x = testA()",
+                "f(testA())",
+                "[a: testA()]",
+                "assert testA() == 1",
                 "'a test'()",
             ],
         );

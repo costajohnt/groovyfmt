@@ -656,7 +656,11 @@ fn method<'t>(
 
 fn factory(cx: &Cx, n: Node, class: Option<Node>, v: &mut Vec<Violation>) {
     const RULE: &str = "FactoryMethodName";
-    let name = name_of(cx.src, n).trim_matches(['\'', '"']);
+    let name = name_of(cx.src, n);
+    // a sentence: `def "create a book"()`, the feature of a Spock specification
+    if name.starts_with(['\'', '"']) {
+        return;
+    }
     let in_builder = class.is_some_and(|c| name_of(cx.src, c).ends_with("Builder"));
     if !(in_builder && name.starts_with("build"))
         && cx.on.any(FACTORY)
@@ -686,6 +690,10 @@ fn getter(cx: &Cx, n: Node, class: Option<Node>, fields: &Fields, v: &mut Vec<Vi
         .strip_prefix("get")
         .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_uppercase()));
     if !is_getter || !params(n).is_empty() || visibility(cx, n) != PUBLIC {
+        return;
+    }
+    // an interface has constants, no properties
+    if class.is_some_and(|c| c.kind() == "interface_declaration") {
         return;
     }
     let Some(body) = n.child_by_field_name("body") else {
@@ -1065,6 +1073,8 @@ mod tests {
         let src = "class ABuilder {\n  def createA() { }\n  A build() { }\n}\n";
         assert_eq!(found(rule, src), [2]);
         assert_eq!(found(rule, "def createA() { }\n"), [1]);
+        let src = "class ASpec {\n  def 'create a book'() { }\n  void \"build() works\"() { }\n}\n";
+        assert!(found(rule, src).is_empty());
         assert_eq!(
             with(
                 "A.groovy",
@@ -1092,6 +1102,9 @@ mod tests {
         ] {
             assert_eq!(found(rule, &class(m)), [4], "{m}");
         }
+        let src =
+            "interface A {\n  default int getX() { 1 }\n}\ntrait B {\n  int getX() { 1 }\n}\n";
+        assert_eq!(found(rule, src), [5]);
         // the names Groovy has for them
         for (m, property) in [
             ("getName", "name"),

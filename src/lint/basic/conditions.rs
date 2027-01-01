@@ -215,7 +215,31 @@ pub(super) fn broken_null_check(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// BrokenOddnessCheck: `x % 2 == 1`, false for negative odd numbers.
+/// Whether `n` is a size: `a.size()`, `a.length()` or `a.length`.
+pub(super) fn is_size(src: &str, n: Node) -> bool {
+    let n = unparen(n);
+    let (member, call) = if n.kind() == "method_invocation" {
+        let no_arguments = n
+            .child_by_field_name("arguments")
+            .is_some_and(|a| a.named_child_count() == 0);
+        match n.child_by_field_name("function") {
+            Some(f) if no_arguments => (f, true),
+            _ => return false,
+        }
+    } else {
+        (n, false)
+    };
+    member.kind() == "field_access"
+        && member
+            .child_by_field_name("field")
+            .is_some_and(|f| match text(f, src) {
+                "length" => true,
+                "size" => call,
+                _ => false,
+            })
+}
+
+/// BrokenOddnessCheck: `x % 2 == 1`, false for negative odd numbers. A size is never negative.
 pub(super) fn broken_oddness(src: &str, n: Node, v: &mut Vec<Violation>) {
     if n.child_by_field_name("operator").map(|o| o.kind()) != Some("==") {
         return;
@@ -226,6 +250,9 @@ pub(super) fn broken_oddness(src: &str, n: Node, v: &mut Vec<Violation>) {
             && m.child_by_field_name("operator").map(|o| o.kind()) == Some("%")
             && m.child_by_field_name("right")
                 .is_some_and(|r| text(r, src) == "2")
+            && !m
+                .child_by_field_name("left")
+                .is_some_and(|l| is_size(src, l))
     };
     let is_one = |m: Node| text(unparen(m), src) == "1";
     if let (Some(l), Some(r)) = (
@@ -245,8 +272,9 @@ pub(super) fn broken_oddness(src: &str, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// BitwiseOperatorInConditional: `|` or `&` in the condition of an `if`, `while`, ternary
-/// or elvis, found as CodeNarc does: through the binary operators the condition is made of,
-/// not into calls or `!` (parentheses don't count, Groovy's syntax tree drops them).
+/// or elvis, where `||` or `&&` may have been meant: the whole condition or a side of its `&&`
+/// and `||`. Unlike CodeNarc, not in a comparison, `(flags & MASK) != 0`, nor with a number,
+/// `flags & 0x01`, which test bits.
 pub(super) fn bitwise_condition(c: Option<Node>, v: &mut Vec<Violation>) {
     let mut stack: Vec<Node> = c.into_iter().collect();
     while let Some(n) = stack.pop() {
@@ -254,7 +282,10 @@ pub(super) fn bitwise_condition(c: Option<Node>, v: &mut Vec<Violation>) {
         if n.kind() != "binary_expression" {
             continue;
         }
+        let sides = ["right", "left"].map(|f| n.child_by_field_name(f));
+        let number = |x: Node| unparen(x).kind() == "number_literal";
         match n.child_by_field_name("operator").map_or("", |o| o.kind()) {
+            "|" | "&" if sides.iter().flatten().any(|x| number(*x)) => {}
             "|" => v.push(at(
                 n,
                 "BitwiseOperatorInConditional",
@@ -265,11 +296,8 @@ pub(super) fn bitwise_condition(c: Option<Node>, v: &mut Vec<Violation>) {
                 "BitwiseOperatorInConditional",
                 "Use of a bitwise and (&) operator in a conditional".into(),
             )),
-            _ => stack.extend(
-                ["right", "left"]
-                    .iter()
-                    .filter_map(|f| n.child_by_field_name(f)),
-            ),
+            "||" | "&&" => stack.extend(sides.into_iter().flatten()),
+            _ => {}
         }
     }
 }
