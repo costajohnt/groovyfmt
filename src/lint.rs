@@ -1771,6 +1771,18 @@ mod tests {
     }
 
     #[test]
+    fn an_assigned_match_is_a_fine_condition() {
+        let src = "if (m = s =~ /a/) { f(m) }\nif (m = (s =~ /a/)) { f(m) }\nif (b = s ==~ /a/) { f(b) }\nif (x = y) { f(x) }\n";
+        assert_eq!(
+            rules(src),
+            vec![
+                ("AssignmentInConditional", 3),
+                ("AssignmentInConditional", 4),
+            ]
+        );
+    }
+
+    #[test]
     fn duplicate_keys_and_cases() {
         let src = "def m = [a: 1, 'a': 2, b: 3, 1: 'x', '1': 'y', \"${k}\": 4, \"${k}\": 5]\nswitch (x) {\n  case 1: f(); break\n  case 2: g(); break\n  case 1: h(); break\n  case 'a': f(); break\n  case '1': f(); break\n  case \"a\": f(); break\n  case '''a''': f(); break\n}\n";
         assert_eq!(

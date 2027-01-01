@@ -413,6 +413,7 @@ MISSED = [
     ('UnusedVariable', r'\b_\s*$|\b_\b', PURPOSE, '`@Library(...) _`'),
     ('UnusedVariable', r'def\s*\(', PURPOSE, 'a part of `def (a, b) = ...`'),
     ('AssignmentInConditional', r'\(\(|&& *\(', PURPOSE, 'an assignment in parentheses of its own'),
+    ('AssignmentInConditional', r'=~', PURPOSE, 'a match whose groups are read after it'),
     ('GStringExpressionWithinString', '', PURPOSE, r'an escaped `\${x}` is meant'),
     ('UnnecessaryGetter', r'isEmpty\(\)', PURPOSE, '`isEmpty()` is not a property of a list'),
     ('UnnecessaryObjectReferences', '==|instanceof', PURPOSE, 'comparisons in a Spock spec are not calls'),

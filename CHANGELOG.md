@@ -9,6 +9,7 @@
 ### Fixed
 
 - A file with an operator in a command call inside an argument list, such as `foo(a b + c)` or GINQ's `over(orderby n in desc, m)`, is no longer skipped.
+- AssignmentInConditional no longer reports the assignment of a match, `if (m = s =~ /re/)`, where the code goes on to read the groups.
 
 ## 0.37.0 (2026-12-31)
 
