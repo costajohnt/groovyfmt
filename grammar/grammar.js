@@ -2924,6 +2924,8 @@ module.exports = grammar({
       field('receiver', choice($.identifier, $.field_access, $.string_literal)),
       choice(
         seq($._command_literal_start, field('argument', $._expression)),
+        // `f(a b + c)` is `f(a(b + c))`, and GINQ's `over(orderby n in desc, m)`
+        seq($._paren_command_start, field('argument', $._expression)),
         field('argument', alias($._command_named_argument, $.named_argument)),
         // `shadow(implementation project(":lib"))` is `shadow(implementation(project(":lib")))`
         field('argument', alias($._name_call, $.method_invocation)),
