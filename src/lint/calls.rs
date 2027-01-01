@@ -706,7 +706,10 @@ pub(super) fn week_year(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         }
     }
     let has = |c: char| letters.contains(c);
-    if !letters.chars().all(|c| "GyYMLdDEaHhKkmsSnXxzZV".contains(c)) {
+    if !letters
+        .chars()
+        .all(|c| "GyYMLdDEaHhKkmsSnXxzZV".contains(c))
+    {
         return;
     }
     if (has('M') && has('d')) || takes_pattern(cx, n) {
