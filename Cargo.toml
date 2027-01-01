@@ -18,7 +18,7 @@ regex-lite = "0.1.9"
 toml = "1.2"
 # .groovylintrc.yml: a YAML parser without unsafe code that hands over one event at a time, so
 # yaml.rs can bound what a file may take
-saphyr-parser = "0.4.1"
+saphyr-parser = "0.5.0"
 # The Groovy grammar is vendored in grammar/ and compiled by build.rs; grammar/README.md
 # says where it comes from and how to update it.
 tree-sitter-language = "0.1.7"
