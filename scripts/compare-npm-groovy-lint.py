@@ -415,6 +415,7 @@ MISSED = [
     ('AssignmentInConditional', r'\(\(|&& *\(', PURPOSE, 'an assignment in parentheses of its own'),
     ('AssignmentInConditional', r'=~', PURPOSE, 'a match whose groups are read after it'),
     ('BitwiseOperatorInConditional', '', PURPOSE, 'a test of bits'),
+    ('ConsecutiveLiteralAppends', '', PURPOSE, 'append of a class that builds no text'),
     ('UnnecessaryModOne', '', PURPOSE, 'the part of a decimal after the point'),
     ('BrokenOddnessCheck', r'size\(\)|length', PURPOSE, 'a size is never negative'),
     ('FactoryMethodName', r'''(void|def) ['"]''', PURPOSE, 'a Spock feature named "create ..."'),

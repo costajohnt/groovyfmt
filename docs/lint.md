@@ -752,7 +752,7 @@ Where these differ from CodeNarc on purpose:
 |---|---|---|
 | AddEmptyString | off | `'' + x` |
 | ConfusingTernary | off | `x != y ? a : b` or `!x ? a : b`; not a comparison with null, `true` or `false`. Fixable |
-| ConsecutiveLiteralAppends | off | `append('a').append('b')`, two constants one after the other on a line. Fixable |
+| ConsecutiveLiteralAppends | off | `append('a').append('b')`, two constants one after the other on a line; not on an object of a class that isn't known to build a text, which may keep each by itself. Fixable |
 | ConsecutiveStringConcatenation | off | `'a' + 'b'`, two constants on a line, at least one of them a string. Fixable |
 | CouldBeElvis | off | `if (!x) { x = y }` without an `else`. Fixable |
 | IfStatementCouldBeTernary | off | an `if` and its `else` that only return a constant each, a string, list or map included. Fixable |
