@@ -34,6 +34,15 @@ pub(super) const RULES: &[Rule] = &[
         fixable: false,
     },
     Rule {
+        name: "SpockNestedBlock",
+        default: true,
+        description: "a feature method whose only block labels are inside a loop, an if, a try or a closure, so Spock never runs it",
+        why: "Spock takes a method for a feature only when a block label is at the top level of its body. With `expect:` inside a loop it isn't one, and Spock skips it without a word, so the test passes whatever the code does. Put the label before the loop, and check with `every { }` or `verifyEach`. Checked against Spock 2.4.",
+        bad: "class CodeSpec extends Specification {\n    def 'has only digits'() {\n        for (c in code) {\n            expect:\n            c.isDigit()\n        }\n    }\n}",
+        good: "class CodeSpec extends Specification {\n    def 'has only digits'() {\n        expect:\n        code.every { it.isDigit() }\n    }\n}",
+        fixable: false,
+    },
+    Rule {
         name: "SpockDataTableColumns",
         default: true,
         description: "a data table row with a different number of columns than the row above",
@@ -45,7 +54,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "SpockUnassertedCondition",
         default: true,
-        description: "a comparison, a predicate call (xs.contains(x), s.startsWith(p), m.isEmpty(), ...) or a property read (x.done, xs[0].valid) in a then: or expect: block nested in an if, loop, switch, try or a .each { } (eachWithIndex, reverseEach, forEach, times) closure, which Spock never asserts",
+        description: "a comparison, a predicate call (xs.contains(x), s.startsWith(p), c.isDigit(), ...) or a property read (x.done, xs[0].valid) in a then: or expect: block nested in an if, loop, switch, try or a .each { } (eachWithIndex, reverseEach, forEach, times) closure, which Spock never asserts",
         why: "Spock turns only the top-level expression statements of a then: or expect: block into conditions. A comparison, a predicate call such as `xs.contains(x)` or `!m.isEmpty()`, or a property read such as `xs[0].valid`, inside `if`/`else`, a loop, a `switch` case, `try` or a closure passed to `each` is evaluated and thrown away, so the check can never fail. Write `assert` in front of it, or check a collection with `verifyEach` or `verifyAll { }` (Spock asserts conditions nested in `with { }`, `verifyAll { }`, `verifyEach` and `@Verify` helpers, so those aren't reported). Checked against Spock 2.4.",
         bad: "class ResultSpec extends Specification {\n    def 'parses'() {\n        when:\n        def r = parse(input)\n\n        then:\n        if (valid) {\n            r.value == 42\n        }\n        r.items.each { it.size() > 0 }\n    }\n}",
         good: "class ResultSpec extends Specification {\n    def 'parses'() {\n        when:\n        def r = parse(input)\n\n        then:\n        if (valid) {\n            assert r.value == 42\n        }\n        r.items.every { it.size() > 0 }\n    }\n}",
@@ -260,7 +269,7 @@ pub(super) fn class(
             )
         });
         if let Some(b) = m.child_by_field_name("body").filter(|_| !fixture) {
-            feature(src, tree, b, v);
+            feature(src, tree, m, b, v);
         }
     }
 }
@@ -321,7 +330,7 @@ fn imports_spock(src: &str) -> bool {
     })
 }
 
-fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
+fn feature(src: &str, tree: &Lazy, method: Node, body: Node, v: &mut Vec<Violation>) {
     let stmts: Vec<Node> = body
         .named_children(&mut body.walk())
         .filter(|s| !s.kind().contains("comment"))
@@ -331,13 +340,25 @@ fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
         .filter(|s| s.kind() == "labeled_statement")
         .filter_map(|s| Some((*s, text(s.child_by_field_name("label")?, src))))
         .collect();
-    if labels.is_empty()
-        || labels.iter().any(|(s, _)| {
-            // `a: b: x` is too unusual to model
-            s.child_by_field_name("statement")
-                .is_some_and(|x| x.kind() == "labeled_statement")
-        })
-    {
+    if labels.is_empty() {
+        // a helper, which has a plain name, may have such labels as comments
+        let quoted = method
+            .child_by_field_name("name")
+            .is_some_and(|n| text(n, src).starts_with(['"', '\'']));
+        if quoted && let Some(s) = nested_labels(src, body, |_| true).first() {
+            v.push(at(
+                *s,
+                "SpockNestedBlock",
+                format!("Spock reads block labels only at the top level of a method, so it never runs this one; put `{}:` there", text(s.child_by_field_name("label").unwrap(), src)),
+            ));
+        }
+        return;
+    }
+    if labels.iter().any(|(s, _)| {
+        // `a: b: x` is too unusual to model
+        s.child_by_field_name("statement")
+            .is_some_and(|x| x.kind() == "labeled_statement")
+    }) {
         return;
     }
     if let Some((s, l)) = labels.iter().find(|(_, l)| block(l).is_none()) {
@@ -379,7 +400,9 @@ fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
             table.row(src, stmt, v);
         }
         if matches!(last, B::Then | B::Expect) {
-            unasserted(src, tree, stmt, v);
+            unasserted(src, tree, stmt, None, v);
+        } else {
+            nested_checks(src, tree, stmt, v);
         }
     }
     if !successors(last).contains(&B::End) {
@@ -391,6 +414,44 @@ fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
         return;
     }
     empty_check(last, last_label, content, v);
+}
+
+/// The statements in `n`, at any depth, with the label of a Spock block. `closure` says which
+/// closures to look in; classes never are.
+fn nested_labels<'t>(src: &str, n: Node<'t>, closure: impl Fn(Node) -> bool) -> Vec<Node<'t>> {
+    let mut found = Vec::new();
+    // on a stack of its own: nested code can be deeper than the thread's
+    let mut todo = vec![n];
+    while let Some(n) = todo.pop() {
+        if n.kind() == "class_body" || n.kind() == "closure" && !closure(n) {
+            continue;
+        }
+        if label(src, n).is_some() {
+            found.push(n);
+        }
+        let from = todo.len();
+        todo.extend(n.named_children(&mut n.walk()));
+        todo[from..].reverse();
+    }
+    found
+}
+
+/// SpockUnassertedCondition below a `then:` or `expect:` that is nested in the statement `stmt`
+/// of another block, where Spock doesn't see the label.
+fn nested_checks<'a>(src: &'a str, tree: &Lazy, stmt: Node<'a>, v: &mut Vec<Violation>) {
+    for l in nested_labels(src, stmt, |c| discarded(tree, c, src)) {
+        if !matches!(label(src, l), Some(B::Then | B::Expect)) {
+            continue;
+        }
+        let mut next = Some(l);
+        while let Some(s) = next {
+            if s != l && !matches!(label(src, s), None | Some(B::And)) {
+                break;
+            }
+            unasserted(src, tree, s, Some("nested code"), v);
+            next = s.next_named_sibling();
+        }
+    }
 }
 
 fn order_message(label: &str, last: B) -> String {
@@ -465,9 +526,16 @@ pub(super) fn discarded(tree: &Lazy, n: Node, src: &str) -> bool {
 /// SpockUnassertedCondition: in a then: or expect: block Spock asserts only top-level
 /// expression statements. A comparison nested in `if`, a loop, `switch`, `try` or a
 /// `.each { }` closure is evaluated and dropped (checked with Spock 2.4).
-fn unasserted<'a>(src: &'a str, tree: &Lazy, stmt: Node<'a>, v: &mut Vec<Violation>) {
+/// `inside` is what is around `stmt` when that isn't at the top level.
+fn unasserted<'a>(
+    src: &'a str,
+    tree: &Lazy,
+    stmt: Node<'a>,
+    inside: Option<&'a str>,
+    v: &mut Vec<Violation>,
+) {
     // on a stack of its own: nested code can be deeper than the thread's
-    let mut todo = vec![(stmt, None, false)];
+    let mut todo = vec![(stmt, inside, false)];
     while let Some((n, inside, with)) = todo.pop() {
         let Some((inside, with)) = unasserted_at(src, tree, n, inside, with, v) else {
             continue;
@@ -521,7 +589,7 @@ fn unasserted_at<'a>(
         && (n.kind() == "expression_statement"
             && n.named_child(0)
                 .is_some_and(|e| is_condition(e, src, || reads_check(tree, n, src)))
-            || n.kind() == "command_chain" && is_predicate(n, src))
+            || n.kind() == "command_chain" && is_predicate(n, src, named_predicate))
     {
         let ctx = if DISCARDING.contains(&ctx) {
             format!("a .{ctx} {{ }} closure")
@@ -567,7 +635,10 @@ fn is_condition(e: Node, src: &str, reads: impl Fn() -> bool) -> bool {
                 }
                 _ => false,
             },
-            "method_invocation" => is_predicate(e, src),
+            "method_invocation" => {
+                is_predicate(e, src, named_predicate)
+                    || is_predicate(e, src, is_getter) && no_arguments(e) && reads()
+            }
             "field_access" | "safe_navigation_expression" => is_property_read(e) && reads(),
             _ => false,
         };
@@ -637,10 +708,43 @@ const PREDICATES: &[&str] = &[
     "startsWith",
 ];
 
-/// A call named in PREDICATES on a receiver, with no closure, and no assertion call
+fn named_predicate(name: &str) -> bool {
+    PREDICATES.contains(&name)
+}
+
+/// `isDigit`, `isActive`: `x.isActive()` is the property read `x.active`. Not the names by
+/// which assertion libraries check (AssertJ's `isTrue()`, Spring's `isOk()`), nor `isValid`,
+/// a likely name for a helper that asserts.
+fn is_getter(name: &str) -> bool {
+    name.strip_prefix("is")
+        .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+        && !matches!(
+            name,
+            "isTrue"
+                | "isFalse"
+                | "isNull"
+                | "isNotNull"
+                | "isNotEmpty"
+                | "isNotBlank"
+                | "isNotPresent"
+                | "isOk"
+                | "isZero"
+                | "isNotZero"
+                | "isPositive"
+                | "isNegative"
+                | "isValid"
+        )
+}
+
+fn no_arguments(call: Node) -> bool {
+    call.child_by_field_name("arguments")
+        .is_some_and(|a| a.named_child_count() == 0)
+}
+
+/// A call whose name `named_so` takes (see PREDICATES) on a receiver, with no closure, and no assertion call
 /// (`assertThat`, `expect`, `verify`, `that`, ...) anywhere in the receiver chain. `e` may
 /// be a command chain of one argument: `it.startsWith "a"`.
-fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
+fn is_predicate<'a>(e: Node<'a>, src: &'a str, named_so: impl Fn(&str) -> bool) -> bool {
     // `x.m` or `x?.m`
     let member = |f: Node<'a>| {
         f.child_by_field_name("field")
@@ -656,7 +760,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
     else {
         return false;
     };
-    if !PREDICATES.contains(&m)
+    if !named_so(m)
         || e.child_by_field_name("closure").is_some()
         || e.kind() == "command_chain"
             && (named(e).len() != 2
@@ -809,6 +913,68 @@ mod tests {
         let src = "class T extends BaseSpec {\n  def setup() {\n    then:\n    x\n  }\n  def \"cleanup\"() {\n    when:\n    x\n  }\n  def f() {\n    when:\n    x\n  }\n}\n";
         let v: Vec<_> = unthemed(src).into_iter().map(|v| v.line).collect();
         assert_eq!(v, vec![11]);
+    }
+
+    #[test]
+    fn labels_only_in_nested_code() {
+        for body in [
+            "for (c in code) {\nexpect:\nc.isDigit()\n}",
+            "if (x) {\nexpect:\nx == 1\n}",
+            "xs.each {\nexpect:\nit == 1\n}",
+            "try {\nexpect:\nx == 1\n} finally { }",
+        ] {
+            assert_eq!(rules(body), [("SpockNestedBlock", 4)], "{body}");
+        }
+        // no labels at all, or some in a class of its own
+        assert_eq!(rules("for (c in code) {\nc == 1\n}"), vec![]);
+        assert_eq!(
+            rules("new Object() {\ndef f() {\nexpect:\nx == 1\n}\n}"),
+            vec![]
+        );
+        // a helper, by its plain name
+        let src = "class S extends Specification {\n  def check() {\n    for (c in xs) {\n      expect:\n      c == 1\n    }\n  }\n}\n";
+        assert_eq!(unthemed(src), vec![]);
+    }
+
+    #[test]
+    fn conditions_below_a_nested_label() {
+        let body = "when:\nfor (c in xs) {\nf(c)\nc == 0\nthen:\nc == 1\nand:\nc == 2\nassert c == 3\ncleanup:\nc == 4\n}\nthen:\nx";
+        assert_eq!(unasserted(body), [8, 10]);
+        assert_eq!(
+            unasserted("given:\nxs.each {\nexpect:\nit == 1\n}\nexpect:\nx"),
+            [6]
+        );
+        // once, with the label in a block that is looked at anyway
+        assert_eq!(unasserted("expect:\nxs.each {\nexpect:\nit == 1\n}"), [6]);
+        // Spock's own, or a helper that may assert
+        assert_eq!(
+            unasserted("when:\nconditions.eventually {\nthen:\nx == 1\n}\nthen:\nx"),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn getters_are_predicates() {
+        assert_eq!(
+            unasserted(
+                "expect:\nfor (c in code) {\nc.isDigit()\nc?.isLetter() || !c.isUpperCase()\n}"
+            ),
+            [5, 6]
+        );
+        for call in [
+            "c.isDigit(x)",
+            "isDigit()",
+            "c.issue()",
+            "assertThat(c).isPositive()",
+            "assertThat(c).isSorted()",
+            "check.isTrue()",
+            "check.isValid()",
+            "c.close()",
+            "try { c.isOpen() } catch (E e) { }",
+        ] {
+            let body = format!("expect:\nfor (c in code) {{\n{call}\n}}");
+            assert_eq!(unasserted(&body), Vec::<usize>::new(), "{call}");
+        }
     }
 
     #[test]
