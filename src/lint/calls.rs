@@ -698,7 +698,11 @@ pub(super) fn week_year(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         .enumerate()
     {
         if i % 2 == 0 {
-            letters.extend(part.trim_end_matches('\\').chars().filter(|c| c.is_alphabetic()));
+            letters.extend(
+                part.trim_end_matches('\\')
+                    .chars()
+                    .filter(|c| c.is_alphabetic()),
+            );
         }
     }
     let has = |c: char| letters.contains(c);
@@ -993,7 +997,8 @@ f('YYYY')
             .map(|(i, _)| i + 1)
             .collect();
         assert_eq!(lines(src, "DateFormatWeekYear"), expected);
-        let joda = "import org.joda.time.format.DateTimeFormat\nDateTimeFormat.forPattern('YYYY-MM-dd')\n";
+        let joda =
+            "import org.joda.time.format.DateTimeFormat\nDateTimeFormat.forPattern('YYYY-MM-dd')\n";
         assert_eq!(lines(joda, "DateFormatWeekYear"), []);
     }
 
