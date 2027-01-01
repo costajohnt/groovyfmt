@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- DateFormatWeekYear, on by default: `YYYY` in a date pattern is the year of the week, so `new Date().format('YYYY-MM-dd')` gives 2027-12-29 on 2026-12-29 in the US. A run that passed before can fail with this version if it reports something.
+
 ### Fixed
 
 - ParameterAssignmentInFilterClosure also reports `find { it.name = other.name && it.type == other.type }`, where the same property is on both sides of the `=`.

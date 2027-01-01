@@ -1684,7 +1684,10 @@ pub(super) fn check<'t>(
             "array_creation_expression" => calls::array(&cx, n, v),
             "map_entry" | "named_argument" => calls::entry(n, v),
             "number_literal" => calls::number(&cx, n, v),
-            "string_literal" => calls::string(&cx, n, v),
+            "string_literal" => {
+                calls::string(&cx, n, v);
+                calls::week_year(&cx, n, v);
+            }
             "return_statement" if on.any(RETURNS) => {
                 if let Some((f, at)) = open.last_mut() {
                     let at = *at.get_or_insert_with(|| {
