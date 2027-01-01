@@ -6,6 +6,10 @@
 
 - JenkinsArguments, on by default: arguments that a Jenkins controller rejects, such as the rest of a string that a quote inside it ended (`sh "find -name "${n}""`), `${NAME}` without quotes, an argument given twice, and a missing or unknown argument of a `when` condition.
 
+### Fixed
+
+- A file with an operator in a command call inside an argument list, such as `foo(a b + c)` or GINQ's `over(orderby n in desc, m)`, is no longer skipped.
+
 ## 0.37.0 (2026-12-31)
 
 ### Added

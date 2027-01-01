@@ -1133,6 +1133,15 @@ mod tests {
     /// as two, or with a closure after it as the declaration of a method. Each compared with
     /// Groovy 2.4, 3, 4 and 5.
     #[test]
+    fn a_command_call_in_an_argument_list_takes_an_operator() {
+        for src in ["foo(a b + c)", "x.foo(a b * c, d)", "over(orderby n in desc, m)"] {
+            let tree = kinds(src);
+            assert!(tree.contains("(argument_list (command_chain"), "{tree}");
+            assert!(!tree.contains("ERROR"), "{tree}");
+        }
+    }
+
+    #[test]
     fn a_command_call_of_names_is_one_statement() {
         for src in [
             "println x",
