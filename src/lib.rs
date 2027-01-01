@@ -1136,9 +1136,10 @@ mod tests {
             "x.foo(a b * c, d)",
             "over(orderby n in desc, m)",
         ] {
-            let tree = kinds(src);
-            assert!(tree.contains("(argument_list (command_chain"), "{tree}");
-            assert!(!tree.contains("ERROR"), "{tree}");
+            let tree = super::parse(src);
+            let shape = tree.root_node().to_sexp();
+            assert!(!tree.root_node().has_error(), "{shape}");
+            assert!(shape.contains("(argument_list (command_chain"), "{shape}");
         }
     }
 
