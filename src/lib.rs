@@ -1129,6 +1129,20 @@ mod tests {
         kinds.collect::<Vec<_>>().join(" ")
     }
 
+    #[test]
+    fn a_command_call_in_an_argument_list_takes_an_operator() {
+        for src in [
+            "foo(a b + c)",
+            "x.foo(a b * c, d)",
+            "over(orderby n in desc, m)",
+        ] {
+            let tree = super::parse(src);
+            let shape = tree.root_node().to_sexp();
+            assert!(!tree.root_node().has_error(), "{shape}");
+            assert!(shape.contains("(argument_list (command_chain"), "{shape}");
+        }
+    }
+
     /// #345: a command call whose first argument starts with a name is one statement. It read
     /// as two, or with a closure after it as the declaration of a method. Each compared with
     /// Groovy 2.4, 3, 4 and 5.
