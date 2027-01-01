@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- The Jenkins rules report more of what a Jenkins controller rejects: an empty `script` or `expression` block, an option that `docker`, `dockerfile` or `node` doesn't have or that has no value or two, `parallel branches` in `steps`, a method call on an object, a block or a step such as `node` as an argument in `options`, `triggers` and `parameters`, an option with a block, anything but `lib('name')` in `libraries`, `"${name}" 'x'` in `steps`, a computed argument name, a whole number too big for a `long`, `A = -B` in `environment`, and a `pipeline { }` in the block of any step.
+
 ### Changed
 
 - Eight rules that are off by default no longer report code that is fine. CodeNarc reports it.
