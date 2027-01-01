@@ -295,16 +295,35 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           dist_tag=latest
           if [[ $version == *-* ]]; then dist_tag=next; fi
-          # Platform packages first, so groovyfmt never points at a missing one.
+          on_registry() { [ "$(npm view --prefer-online "$1@$version" version 2>/dev/null)" = "$version" ]; }
           # Versions already on the registry are skipped, so a rerun finishes the job.
-          for dir in npm/dist/*-*/ npm/dist/groovyfmt/; do
-            name=$(node -p "require('./$dir/package.json').name")
-            if npm view "$name@$version" version >/dev/null 2>&1; then
-              echo "$name@$version is already published"
-              continue
+          publish() {
+            if on_registry "$1"; then
+              echo "$1@$version is already published"
+            else
+              npm publish "./$2" --provenance --access public --tag "$dist_tag"
             fi
-            npm publish "./$dir" --provenance --access public --tag "$dist_tag"
+          }
+          # Platform packages first, so groovyfmt never points at a missing one. npm takes some
+          # minutes to show a version it has accepted, and not in the order they were sent.
+          names=()
+          for dir in npm/dist/*-*/; do
+            name=$(node -p "require('./$dir/package.json').name")
+            publish "$name" "$dir"
+            names+=("$name")
           done
+          end=$((SECONDS + 1800))
+          for name in "${names[@]}"; do
+            until on_registry "$name"; do
+              if ((SECONDS > end)); then
+                echo "::error::npm does not show $name@$version after 30 minutes; rerun this job when it does"
+                exit 1
+              fi
+              sleep 15
+            done
+            echo "$name@$version is on the registry"
+          done
+          publish groovyfmt npm/dist/groovyfmt/
 
   # Off until the repository variable PUBLISH_IMAGE is 'true'. See docs/releasing.md.
   publish-image:
