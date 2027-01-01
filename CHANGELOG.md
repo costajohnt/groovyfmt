@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- SpockNestedBlock, on by default: a feature method with its `expect:` inside a loop, an `if` or a closure isn't a feature to Spock, which never runs it. A run that passed before can fail with this version if it reports something.
+
+### Changed
+
+- SpockUnassertedCondition also reports calls such as `c.isDigit()` in a loop, and the conditions below a `then:` or `expect:` that is itself inside a loop.
+
 ### Fixed
 
 - Syntax errors in `.groovyfmt.toml` now include the line number.
