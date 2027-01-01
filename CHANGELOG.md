@@ -13,6 +13,7 @@
   - UnnecessaryModOne: `x % 1` where `x` may be a decimal.
   - BrokenOddnessCheck: a `size()` or `length()`, never negative.
   - GrailsServletContextReference: `servletContext.contextPath`, `getResource(...)` and the like.
+- ConsecutiveLiteralAppends no longer reports `append` on an object whose class, as far as the file shows, isn't a string builder or a writer.
 - AssignCollectionSort and AssignCollectionUnique say that the call changes the list itself. They spoke of a second name for it, which `list.sort().first()` doesn't give.
 
 ## 0.38.0 (2026-12-31)

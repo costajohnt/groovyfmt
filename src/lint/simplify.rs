@@ -36,7 +36,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ConsecutiveLiteralAppends",
         default: false,
-        description: "`append('a').append('b')`, two constants one after the other on a line",
+        description: "`append('a').append('b')`, two constants one after the other on a line; not on an object of a class that isn't known to build a text",
         why: "One call with one constant does the same.",
         bad: "def out = new StringBuilder()\nout.append('total').append(': ').append(total)",
         good: "def out = new StringBuilder()\nout.append('total: ').append(total)",
@@ -244,6 +244,15 @@ fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
     }
 }
 
+/// Whether `append` of the type `t` adds to one text, as far as its name tells.
+fn appends_text(t: &str) -> bool {
+    let name = t.rsplit('.').next().unwrap_or(t);
+    matches!(name, "def" | "var" | "Object" | "Appendable")
+        || ["StringBuilder", "StringBuffer", "Writer", "PrintStream"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
 /// ConsecutiveLiteralAppends, once for a whole chain of calls.
 fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
     if cx.shorter().chained(n) {
@@ -272,20 +281,24 @@ fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
             .iter()
             .any(|b| cx.is_jdk(t, "java.lang", b))
     };
-    let sure = match root.kind() {
-        "object_creation_expression" => root
-            .child_by_field_name("type")
-            .is_some_and(|t| is_builder(text(t, cx.src))),
+    let root_type = match root.kind() {
+        "object_creation_expression" => {
+            root.child_by_field_name("type").map(|t| text(t, cx.src))
+        }
         "identifier" => {
             let name = text(root, cx.src);
-            cx.sees_declaration(name)
-                && cx
-                    .shorter()
-                    .declared_as(cx, name)
-                    .is_some_and(|t| is_builder(t.trim_start_matches("new ")))
+            cx.shorter()
+                .declared_as(cx, name)
+                .filter(|_| cx.sees_declaration(name))
+                .map(|t| t.trim_start_matches("new "))
         }
-        _ => false,
+        _ => None,
     };
+    // a class of the project can keep each thing appended by itself
+    if root_type.is_some_and(|t| !appends_text(t)) {
+        return;
+    }
+    let sure = root_type.is_some_and(is_builder);
     let mut from = 0;
     while from < calls.len() {
         let args: Vec<Node> = calls[from..].iter().map_while(|c| c.1).collect();
@@ -776,6 +789,9 @@ mod tests {
                 // any class can have an append
                 "x.append('a').append('b')\n",
                 "def f(StringBuilder b) { b.append('a').append(1) }\n",
+                "def x = new StringWriter()\nx.append('a').append('b')\n",
+                "def f(java.io.Writer x) { x.append('a').append('b') }\n",
+                "def f(x) { x.append('a').append('b') }\n",
                 "def f(StringBuilder b) { b.append(\"$a\").append('b') }\n",
             ],
         );
@@ -795,6 +811,10 @@ mod tests {
                 "x.append('a')\n    .append('b')\n",
                 "x.append('a', 1).append('b')\n",
                 "x.append('a').add('b')\n",
+                // a list of clauses
+                "x = new Clauses().append('a').append('b')\n",
+                "def x = new Clauses()\nx.append('a').append('b')\n",
+                "def f(Clauses x) { x.append('a').append('b') }\n",
             ],
         );
     }
