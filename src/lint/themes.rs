@@ -131,9 +131,9 @@ impl On {
         place(rule).is_some_and(|i| self.0[i / 64] >> (i % 64) & 1 == 0)
     }
 
-    /// Whether a rule is on that needs the nodes of `MORE_KINDS`.
-    pub fn needs_more(self) -> bool {
-        self.any(NEED_MORE)
+    /// Whether a rule is on that needs the nodes of `MORE_KINDS` in the file `src`.
+    pub fn needs_more_in(self, src: &str) -> bool {
+        self.any(NEED_MORE) || (self.any(WEEK_YEAR) && src.contains("YY"))
     }
 }
 
@@ -229,7 +229,9 @@ pub(super) const LAYOUT_NODES: On = On::of(&[
     "MissingBlankLineBeforeAnnotatedField",
     "TrailingComma",
 ]);
-/// The rules for which `check` looks at `MORE_KINDS`.
+/// On by default, and needs the strings of a file that has `YY`.
+const WEEK_YEAR: On = On::of(&["DateFormatWeekYear"]);
+/// The other rules for which `check` looks at `MORE_KINDS`.
 const NEED_MORE: On = RETURNS
     .and(BOOLEANS)
     .and(DECLARATIONS)
@@ -305,7 +307,7 @@ pub(super) const KINDS: &[&str] = &[
     "array_creation_expression",
 ];
 
-/// Those it looks at only for rules that are off by default (`On::needs_more`).
+/// Those it looks at only for some rules, most of them off by default (`On::needs_more_in`).
 pub(super) const MORE_KINDS: &[&str] = &[
     "instanceof_expression",
     "annotation",
@@ -1686,7 +1688,9 @@ pub(super) fn check<'t>(
             "number_literal" => calls::number(&cx, n, v),
             "string_literal" => {
                 calls::string(&cx, n, v);
-                calls::week_year(&cx, n, v);
+                if on.any(WEEK_YEAR) {
+                    calls::week_year(&cx, n, v);
+                }
             }
             "return_statement" if on.any(RETURNS) => {
                 if let Some((f, at)) = open.last_mut() {

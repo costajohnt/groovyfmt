@@ -706,7 +706,7 @@ pub(super) fn week_year(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         }
     }
     let has = |c: char| letters.contains(c);
-    if !letters.chars().all(|c| "GyYMLdEaHhKkmsSnXxzZV".contains(c)) {
+    if !letters.chars().all(|c| "GyYMLdDEaHhKkmsSnXxzZV".contains(c)) {
         return;
     }
     if (has('M') && has('d')) || takes_pattern(cx, n) {
@@ -982,7 +982,8 @@ d.format('yyyy-MM-dd')
 d.format(\"YYYY-'W'ww\")
 d.format('YYYY-ww-dd')
 to_date(x, 'YYYY-MM-DD')
-moment.format('YYYY-MM-DD')
+new SimpleDateFormat('YYYYMMDDHHmm') //!
+final P = 'DD/MM/YYYY HH:mm:ss'
 def q = 'YYYY-MM'
 def s = 'Use YYYY-MM-dd'
 d.format(\"YYYY-MM-dd $a\")
