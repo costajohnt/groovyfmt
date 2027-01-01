@@ -298,13 +298,16 @@ pub(super) fn check(path: &Path, src: &str, source: &Lazy, root: Node, v: &mut V
     });
     let mut found = false;
     if named {
+        let declarative = root
+            .named_children(&mut root.walk())
+            .any(|n| n.kind() == "pipeline_statement");
         for n in top {
             if n.kind() == "pipeline_statement" {
                 another(n, found, v);
                 pipeline(source, n, v);
                 found = true;
             } else {
-                in_node(source, n, v);
+                in_a_block(source, n, declarative, 0, v);
             }
         }
     } else if let Some(p) = top.next().filter(|n| n.kind() == "pipeline_statement") {
@@ -338,21 +341,29 @@ fn another(p: Node, found: bool, v: &mut Vec<Violation>) {
     }
 }
 
-/// Reports a `pipeline { }` directly in a `node { }`, the start of a scripted pipeline.
-fn in_node(src: &Source, n: Node, v: &mut Vec<Violation>) {
-    let Some(body) = call(n, src)
-        .filter(|c| c.name == "node")
-        .and_then(|c| c.body)
-    else {
+/// Reports a `pipeline { }` in the block of a step at the top level, such as `node { }`. In a
+/// file with a pipeline at its top level (`declarative`), Jenkins looks no deeper than that one.
+fn in_a_block(src: &Source, n: Node, declarative: bool, depth: usize, v: &mut Vec<Violation>) {
+    let Some(c) = call(n, src).filter(|c| {
+        depth <= MAX_DEPTH
+            && !c.name.contains('.')
+            && (!declarative || depth == 0 && c.name == "node")
+    }) else {
         return;
     };
+    let Some(body) = c.body else { return };
     for p in statements(body, src) {
         if p.kind() == "pipeline_statement" {
             v.push(at(
                 p,
                 "JenkinsUnknownSection",
-                "pipeline { } goes at the top level of a Jenkinsfile, not in node { }; its agent section picks the node".into(),
+                format!(
+                    "pipeline {{ }} goes at the top level of a Jenkinsfile, not in {} {{ }}; its agent and options sections do what a step around it would",
+                    quoted(c.name)
+                ),
             ));
+        } else {
+            in_a_block(src, p, declarative, depth + 1, v);
         }
     }
 }
@@ -655,6 +666,11 @@ fn children(
                     tools(src, b, v);
                 }
             }
+            "libraries" => {
+                if let Some(b) = c.body {
+                    libraries(src, b, v);
+                }
+            }
             "steps" => {
                 if let Some(b) = c.body {
                     steps(src, b, depth + 1, v);
@@ -898,6 +914,27 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
             v.push(at(s, "JenkinsUnknownSection", blocked.into()));
             continue;
         }
+        if call(s, src)
+            .is_some_and(|c| c.name == "script" && c.body.is_some_and(|b| is_empty_block(b)))
+        {
+            v.push(at(
+                s,
+                "JenkinsMissingSection",
+                "`script { }` is empty, which Jenkins rejects; fill it in or remove it".into(),
+            ));
+            continue;
+        }
+        if computed_name(s, src) {
+            v.push(at(
+                s,
+                "JenkinsScriptRequired",
+                format!(
+                    "Declarative steps can't hold a step whose name is made at run time (`{}`); wrap it in script {{ ... }}",
+                    head(s, src)
+                ),
+            ));
+            continue;
+        }
         // a block step's body holds steps too (`dir('x') { ... }`); `script` holds code
         if let Some(c) = call(s, src)
             && c.name != "script"
@@ -934,6 +971,36 @@ fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
+/// Whether the block `b` has nothing in it but comments.
+fn is_empty_block(b: Node) -> bool {
+    let mut c = b.walk();
+    b.children(&mut c)
+        .all(|x| is_comment(x) || matches!(x.kind(), "{" | "}"))
+}
+
+/// Whether the statement `s` calls a step by a string with `${ }` in it: `"${name}" 'x'`,
+/// `this."${name}"()`.
+fn computed_name(s: Node, src: &Source) -> bool {
+    let called = match s.kind() {
+        "command_chain" => s.child_by_field_name("receiver"),
+        "expression_statement" => s
+            .named_child(0)
+            .filter(|e| e.kind() == "method_invocation")
+            .and_then(|e| e.child_by_field_name("function")),
+        _ => None,
+    };
+    let name = called.and_then(|f| {
+        if f.kind() != "field_access" {
+            return Some(f);
+        }
+        f.child_by_field_name("object")
+            .filter(|o| text(*o, src) == "this")?;
+        f.child_by_field_name("field")
+    });
+    name.map(unparen)
+        .is_some_and(|n| n.kind() == "string_literal" && has_interpolation(n))
+}
+
 /// The name of a named argument, `None` for one that is computed.
 fn argument_name<'a>(a: Node, src: &'a Source) -> Option<&'a str> {
     let key = a
@@ -950,6 +1017,110 @@ fn bare_placeholder(n: Node, src: &Source) -> bool {
             .is_some_and(|f| text(f, src) == "$")
 }
 
+/// Whether the name of the named argument `a` is computed: `(params.NAME): 'x'`,
+/// `"${name}": 'x'`. `(name): 'x'` isn't: Jenkins takes the word for the name.
+fn computed_argument_name(a: Node) -> bool {
+    let Some(key) = a
+        .child_by_field_name("key")
+        .filter(|_| a.kind() == "named_argument")
+    else {
+        return false;
+    };
+    let name = unparen(key);
+    match name.kind() {
+        "string_literal" => has_interpolation(name),
+        "field_access" | "method_invocation" | "binary_expression" | "ternary_expression" => true,
+        _ => false,
+    }
+}
+
+/// Whether `n` is a whole number that no `long` holds.
+fn is_too_big(n: Node, src: &Source) -> bool {
+    let t = text(n, src).replace('_', "");
+    let digits = t.strip_suffix(['g', 'G']).unwrap_or(&t);
+    // 0x10 and 010 are written in another base
+    n.kind() == "number_literal"
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<i64>().is_err()
+}
+
+fn too_big(n: Node, src: &Source) -> Violation {
+    at(
+        n,
+        "JenkinsArguments",
+        format!(
+            "`{}` is too big; Jenkins takes whole numbers up to {}",
+            head(n, src),
+            i64::MAX
+        ),
+    )
+}
+
+fn computed_argument(a: Node, src: &Source) -> Violation {
+    at(
+        a,
+        "JenkinsArguments",
+        format!(
+            "The name of an argument must be a plain word or string, not computed (`{}`)",
+            head(a, src)
+        ),
+    )
+}
+
+/// The arguments of an option, trigger or parameter, and of the calls in them
+/// (ModelParser.parseMethodCall, BlockedStepsAndMethodCalls).
+fn call_arguments(src: &Source, args: &[Node], what: &str, depth: usize, v: &mut Vec<Violation>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for &a in args {
+        if computed_argument_name(a) {
+            v.push(computed_argument(a, src));
+        }
+        let value = unparen(a.child_by_field_name("value").unwrap_or(a));
+        if is_too_big(value, src) {
+            v.push(too_big(value, src));
+        }
+        let msg = if value.kind() == "closure" {
+            format!("An argument in {what} {{ }} can't be a block")
+        } else if value.kind() != "method_invocation" {
+            continue;
+        } else if bare_placeholder(value, src) {
+            let w = head(value, src);
+            format!("`{w}` works only inside a string; write \"{w}\"")
+        } else {
+            let Some(f) = value.child_by_field_name("function") else {
+                continue;
+            };
+            let name = text(f, src);
+            if f.kind() != "identifier" {
+                if f.child_by_field_name("object")
+                    .is_some_and(|o| text(o, src) == "this")
+                {
+                    continue;
+                }
+                format!(
+                    "`{w}` is a method call on an object, which Jenkins rejects in {what} {{ }}; set a variable before pipeline {{ }} and use that",
+                    w = head(value, src)
+                )
+            } else if matches!(name, "node" | "stage" | "parallel" | "properties") {
+                format!("`{name}` can't be used in {what} {{ }}")
+            } else {
+                let mut inner = Vec::new();
+                if let Some(list) = value.child_by_field_name("arguments") {
+                    let mut c = list.walk();
+                    inner.extend(list.named_children(&mut c).filter(|x| !is_comment(*x)));
+                }
+                inner.extend(value.child_by_field_name("closure"));
+                call_arguments(src, &inner, what, depth + 1, v);
+                continue;
+            }
+        };
+        v.push(at(value, "JenkinsArguments", msg));
+    }
+}
+
 /// The arguments of a step (ModelParser.parseArgumentList, parseParallel).
 fn arguments(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     let placeholder = |n: Node| {
@@ -964,11 +1135,28 @@ fn arguments(src: &Source, c: &Call, v: &mut Vec<Violation>) {
         v.push(placeholder(c.node));
         return;
     }
+    let all_named = c.args.iter().all(|a| a.kind() == "named_argument");
+    // `parallel branches`, `parallel([a: { }])`: Jenkins reads only `name: { }` arguments
+    if c.name == "parallel" && (c.args.is_empty() || !all_named || c.body.is_some()) {
+        v.push(at(
+            c.node,
+            "JenkinsArguments",
+            "parallel in steps takes only branches with a name, as in parallel(a: { ... }, b: { ... }); wrap it in script { } to pass a map".into(),
+        ));
+        return;
+    }
     let mut seen = HashSet::new();
     for &a in &c.args {
         let value = a.child_by_field_name("value").unwrap_or(a);
         if bare_placeholder(value, src) {
             v.push(placeholder(value));
+        }
+        if is_too_big(unparen(value), src) {
+            v.push(too_big(unparen(value), src));
+        }
+        // with an argument without a name beside it, Jenkins doesn't look at the names
+        if all_named && c.name != "script" && computed_argument_name(a) {
+            v.push(computed_argument(a, src));
         }
         let Some(name) = argument_name(a, src) else {
             continue;
@@ -1160,6 +1348,12 @@ fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
                 "JenkinsUnknownWhenCondition",
                 "`expression` needs a block: expression { ... }".into(),
             ));
+        } else if c.name == "expression" && c.body.is_some_and(|b| is_empty_block(b)) {
+            v.push(at(
+                s,
+                "JenkinsMissingSection",
+                "`expression { }` is empty, which Jenkins rejects; fill it in or remove it".into(),
+            ));
         } else if c.body.is_some() && c.name != "expression" {
             v.push(at(
                 s,
@@ -1239,25 +1433,103 @@ fn agent(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     v.push(at(c.node, "JenkinsAgentForm", msg));
 }
 
-/// What is missing from the agent type `s` of an `agent { }`, of the types built in.
+/// The options of the agent types built in (DockerPipeline, DockerPipelineFromDockerfile, Label).
+fn agent_options(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "docker" => &[
+            "image",
+            "alwaysPull",
+            "args",
+            "containerPerStageRoot",
+            "customWorkspace",
+            "label",
+            "registryCredentialsId",
+            "registryUrl",
+            "reuseNode",
+        ],
+        "dockerfile" => &[
+            "additionalBuildArgs",
+            "args",
+            "containerPerStageRoot",
+            "customWorkspace",
+            "dir",
+            "filename",
+            "label",
+            "registryCredentialsId",
+            "registryUrl",
+            "reuseNode",
+        ],
+        // Jenkins takes `label { }` for `node { }`
+        "node" | "label" => &["label", "customWorkspace", "retries"],
+        _ => return None,
+    })
+}
+
+/// What is wrong with the number of values of `c`, an agent type or one of its options.
+fn one_value(c: &Call) -> Option<String> {
+    let named = c.args.iter().filter(|a| a.kind() == "named_argument");
+    let named = named.count();
+    // all the named ones are one map
+    let n = c.args.len() - named + usize::from(named > 0) + usize::from(c.body.is_some());
+    let name = quoted(c.name);
+    match n {
+        0 => Some(format!("`{name}` in agent {{ }} needs a value")),
+        1 => None,
+        _ => Some(format!("`{name}` in agent {{ }} takes one value, not {n}")),
+    }
+}
+
+/// What is wrong with the agent type `s` of an `agent { }` (ModelParser.parseClosureMap).
 fn agent_type(src: &Source, s: Node) -> Option<String> {
     let c = call(s, src)?;
     let need = match c.name {
         "docker" => "image",
         "node" | "label" => "label",
-        _ => return None,
+        _ => "",
     };
     let Some(b) = c.body else {
-        return c.args.is_empty().then(|| {
-            format!(
+        return if c.args.is_empty() && !need.is_empty() {
+            Some(format!(
                 "`{n}` needs a value, as in agent {{ {n} '...' }}",
                 n = if c.name == "node" { "label" } else { c.name }
-            )
-        });
+            ))
+        } else if is_bare(&c) && matches!(c.name, "any" | "none") {
+            Some(format!("write `agent {n}`, without the block", n = c.name))
+        } else {
+            one_value(&c)
+        };
     };
-    let has = statements(b, src)
-        .into_iter()
-        .any(|s| call(s, src).is_none_or(|c| c.name == need));
+    let mut has = need.is_empty();
+    for s in statements(b, src) {
+        let Some(o) = call(s, src) else {
+            // Jenkins reads only the method's name of `x.image('y')`
+            if s.kind() == "command_chain"
+                || s.kind() == "expression_statement"
+                    && s.named_child(0)
+                        .is_some_and(|e| e.kind() == "method_invocation")
+            {
+                has = true;
+                continue;
+            }
+            return Some(format!(
+                "`{}` doesn't go in {} {{ }}, which holds only its options",
+                head(s, src),
+                quoted(c.name)
+            ));
+        };
+        has |= o.name == need;
+        if let Some(msg) = one_value(&o) {
+            return Some(msg);
+        }
+        if let Some(all) = agent_options(c.name).filter(|all| !all.contains(&o.name)) {
+            return Some(format!(
+                "`{}` is not an option of {}; it takes {}",
+                quoted(o.name),
+                c.name,
+                all.join(", ")
+            ));
+        }
+    }
     (!has).then(|| {
         format!(
             "agent {{ {} {{ }} }} has no `{need}`, which it requires",
@@ -1278,7 +1550,13 @@ fn entries(src: &Source, body: Node, what: &str, v: &mut Vec<Violation>) {
                 "`{n}` alone is only a name; write it as a call, `{n}()`",
                 n = quoted(c.name)
             ),
-            Some(_) => continue,
+            Some(c) if c.body.is_some() => {
+                format!("`{}` takes no block in {what} {{ }}", quoted(c.name))
+            }
+            Some(c) => {
+                call_arguments(src, &c.args, what, 0, v);
+                continue;
+            }
         };
         v.push(at(s, "JenkinsStatementOutsideSection", msg));
     }
@@ -1314,6 +1592,27 @@ fn tools(src: &Source, body: Node, v: &mut Vec<Violation>) {
             "JenkinsToolVersion",
             format!(
                 "`{}` is not a tool entry; tools {{ }} takes a tool type and one installation name, as in maven 'maven-3.9'",
+                head(s, src)
+            ),
+        ));
+    }
+}
+
+/// Each entry of `libraries { }` is a `lib` with one value (ModelParser.parseLibraries).
+fn libraries(src: &Source, body: Node, v: &mut Vec<Violation>) {
+    for s in statements(body, src) {
+        if call(s, src).is_some_and(|c| {
+            c.name == "lib"
+                && c.body.is_none()
+                && matches!(c.args[..], [a] if a.kind() != "named_argument")
+        }) {
+            continue;
+        }
+        v.push(at(
+            s,
+            "JenkinsStatementOutsideSection",
+            format!(
+                "`{}` is not a library; libraries {{ }} holds only entries such as lib('name@version')",
                 head(s, src)
             ),
         ));
@@ -1496,12 +1795,21 @@ fn env_value(n: Node, src: &Source) -> bool {
     let mut n = unparen(n);
     if matches!(
         n.kind(),
-        "string_literal" | "number_literal" | "boolean_literal" | "null_literal"
-            | "method_invocation" | "command_chain"
-            // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through
-            | "unary_expression"
+        "string_literal"
+            | "number_literal"
+            | "boolean_literal"
+            | "null_literal"
+            | "method_invocation"
+            | "command_chain"
     ) {
         return true;
+    }
+    if n.kind() == "unary_expression" {
+        // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through; `-B`
+        // is none
+        return n
+            .child_by_field_name("operand")
+            .is_none_or(|o| !matches!(unparen(o).kind(), "identifier" | "field_access"));
     }
     // a `+` has a literal on the right, and on the left one or another `+` of them
     // (ModelParser.envValueForStringConcat)
@@ -1838,7 +2146,6 @@ mod tests {
             "sh '''a 'b' c'''",
             "sh \"a ${b} c\"",
             "parallel(a: { echo 'a' }, failFast: true)",
-            "parallel branches",
         ] {
             assert_eq!(rules(&in_steps(step)), [], "{step}");
         }
@@ -1881,6 +2188,139 @@ mod tests {
             ),
             [("JenkinsEnvironmentEntry", 3)]
         );
+    }
+
+    /// Each is an error to the validator of a Jenkins controller, or one of its parser
+    /// (ModelParser.groovy).
+    #[test]
+    fn more_arguments_jenkins_rejects() {
+        for (step, rule) in [
+            ("parallel branches", "JenkinsArguments"),
+            ("parallel('a', 'b')", "JenkinsArguments"),
+            ("parallel([a: { echo 'x' }])", "JenkinsArguments"),
+            (
+                "parallel(a: { echo 'x' }, { echo 'y' })",
+                "JenkinsArguments",
+            ),
+            ("parallel((params.A): { echo 'x' })", "JenkinsArguments"),
+            ("parallel(\"${a}\": { echo 'x' })", "JenkinsArguments"),
+            ("echo((params.A): 'x')", "JenkinsArguments"),
+            ("sleep 9223372036854775808", "JenkinsArguments"),
+            ("sleep((99999999999999999999))", "JenkinsArguments"),
+            (
+                "sleep time: 99_999_999_999_999_999_999g",
+                "JenkinsArguments",
+            ),
+            ("\"${name}\" 'x'", "JenkinsScriptRequired"),
+            ("\"${name}\"('x')", "JenkinsScriptRequired"),
+            ("this.(\"${name}\") 'x'", "JenkinsScriptRequired"),
+            ("script { }", "JenkinsMissingSection"),
+            ("script { /* later */ }", "JenkinsMissingSection"),
+        ] {
+            assert_eq!(rules(&in_steps(step)), [(rule, 6)], "{step}");
+        }
+        for step in [
+            "parallel(('a'): { echo 'a' }, (b): { echo 'b' }, \"c\": { echo 'c' }, ('failFast'): true)",
+            "script { parallel branches }",
+            "sleep 9223372036854775807",
+            "sleep 1e30",
+            "sleep 0x7FFFFFFFFFFFFFFF",
+            "sleep(-5)",
+            "'echo' 'x'",
+            "this.('echo') 'x'",
+            "dir('x') { }",
+            "script { \"${name}\"('x') }",
+            "echo utils.node('x')",
+        ] {
+            assert_eq!(rules(&in_steps(step)), [], "{step}");
+        }
+        let section = |s: &str| {
+            rules(&format!(
+                "pipeline {{\n agent any\n {s}\n stages {{ stage('a') {{ steps {{ echo 'x' }} }} }}\n}}\n"
+            ))
+        };
+        let (args, outside) = ("JenkinsArguments", "JenkinsStatementOutsideSection");
+        for (s, rule) in [
+            (
+                "options { timeout(time: config.get('t'), unit: 'HOURS') }",
+                args,
+            ),
+            ("options { timeout(time: 1, (params.UNIT): 'HOURS') }", args),
+            ("options { timeout(time: 1, unit: { 'HOURS' }) }", args),
+            ("options { timeout(time: ${T}, unit: 'HOURS') }", args),
+            ("options { timeout(time: stage('x'), unit: 'HOURS') }", args),
+            (
+                "options { buildDiscarder(logRotator(numToKeepStr: node('x'))) }",
+                args,
+            ),
+            ("options { buildDiscarder(properties([])) }", args),
+            ("options { buildDiscarder(parallel(a: 1)) }", args),
+            (
+                "parameters { choice(name: 'E', choices: ['a', 'b'].join('\\n')) }",
+                args,
+            ),
+            ("triggers { cron(c.nightly()) }", args),
+            ("options { timestamps { echo 'x' } }", outside),
+            ("libraries { library 'b' }", outside),
+            ("libraries { lib }", outside),
+            ("libraries { def x = 1 }", outside),
+            ("libraries { lib('a', 'b') }", outside),
+            ("environment { A = -B }", "JenkinsEnvironmentEntry"),
+        ] {
+            assert_eq!(section(s), [(rule, 3)], "{s}");
+        }
+        for s in [
+            "options { timeout(time: config.t, unit: \"${u.get()}\") }",
+            "options { buildDiscarder(logRotator(numToKeepStr: '5')); retry(n as int) }",
+            "parameters { choice(name: 'E', choices: ['a', b.c()]) }",
+            "triggers { cron(env.BRANCH_NAME == 'main' ? 'H 2 * * *' : '') }",
+            "libraries { lib('a@1'); lib \"b@${v}\" }",
+            "environment { A = -1 }",
+        ] {
+            assert_eq!(section(s), [], "{s}");
+        }
+        let agent = |a: &str| {
+            rules(&format!(
+                "pipeline {{\n agent {{ {a} }}\n stages {{ stage('a') {{ steps {{ echo 'x' }} }} }}\n}}\n"
+            ))
+        };
+        for a in [
+            "docker { image 'x'; pull true }",
+            "dockerfile { filename 'x'; pull true }",
+            "node { label 'x'; pull true }",
+            "node { label 'x'; def y = 1 }",
+            "docker { image }",
+            "docker { image 'a', 'b' }",
+            "label 'a', 'b'",
+            "any",
+        ] {
+            assert_eq!(agent(a), [("JenkinsAgentForm", 2)], "{a}");
+        }
+        for a in [
+            "docker { image 'x'; args '-v'; reuseNode true; alwaysPull true }",
+            "dockerfile { dir 'x'; additionalBuildArgs \"--pull ${x}\" }",
+            "node { label 'x'; retries 2; customWorkspace '/w' }",
+            "label { label 'x'; customWorkspace '/w' }",
+            "kubernetes { yaml 'a: b'; containerTemplate { name 'x' } }",
+            "ecs { inheritFrom 'x' }",
+            "docker image: 'x', label: 'y'",
+        ] {
+            assert_eq!(agent(a), [], "{a}");
+        }
+        let when = |c: &str| {
+            rules(&format!(
+                "pipeline {{\n agent any\n stages {{\n  stage('a') {{\n   when {{ {c} }}\n   steps {{ echo 'x' }}\n  }}\n }}\n}}\n"
+            ))
+        };
+        assert_eq!(when("expression { }"), [("JenkinsMissingSection", 5)]);
+        assert_eq!(when("expression { true }"), []);
+        let one = "pipeline {\n agent any\n stages { stage('a') { steps { echo 'x' } } }\n}\n";
+        assert_eq!(
+            rules(&format!("node {{ timestamps {{\n{one}}} }}\n")),
+            [("JenkinsUnknownSection", 2)]
+        );
+        // Jenkins finds the one at the top level first
+        assert_eq!(rules(&format!("lib {{\n{one}}}\n{one}")), []);
     }
 
     /// Each is an error to the validator of a Jenkins controller.
