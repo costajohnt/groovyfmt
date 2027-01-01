@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- ParameterAssignmentInFilterClosure also reports `find { it.name = other.name && it.type == other.type }`, where the same property is on both sides of the `=`.
+
 ## 0.39.0 (2026-12-31)
 
 ### Added
