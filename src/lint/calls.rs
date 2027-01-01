@@ -480,7 +480,9 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         };
         root = o;
     }
-    if root.kind() == "identifier" && cx.filter_parameter(text(root, cx.src)) && !depends_on(cx, r)
+    if root.kind() == "identifier"
+        && cx.filter_parameter(text(root, cx.src))
+        && !depends_on(cx, l, r)
     {
         v.push(at(
             n,
@@ -491,8 +493,9 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// Whether a value assigned in a filter may differ from element to element, so that the
-/// filter can work by it: `{ it.ok = check(it) }`. `{ it.name = 'a' && it.b }` can't be meant.
-fn depends_on(cx: &Cx, value: Node) -> bool {
+/// filter can work by it: `{ it.ok = check(it) }`. `{ it.name = 'a' && it.b }` can't be meant,
+/// nor `{ it.name = x.name && it.b }`, which has the same property on both sides.
+fn depends_on(cx: &Cx, set: Node, value: Node) -> bool {
     let mut x = unparen(value);
     let mut first = false;
     while x.kind() == "binary_expression" && matches!(operator(x), "&&" | "||") {
@@ -506,7 +509,13 @@ fn depends_on(cx: &Cx, value: Node) -> bool {
         return false;
     }
     let root = text(x, cx.src).split('.').next().unwrap_or("").trim();
-    first || !is_path(x) || cx.filter_parameter(root)
+    let property = |n: Node| {
+        text(n, cx.src)
+            .rsplit_once('.')
+            .map(|(_, name)| name.trim_start_matches(['@', '&']).trim())
+    };
+    let same = property(x).is_some_and(|name| property(set) == Some(name));
+    first && !same || !is_path(x) || cx.filter_parameter(root)
 }
 
 /// UnnecessarySelfAssignment, and LocaleSetDefault on `Locale.default = x`.
@@ -798,6 +807,8 @@ mod tests {
             "{ if (it.b) return it.a = 1; false }",
             "{ it.owner = owner }",
             "{ it.@a = 'b' && it.c == d }",
+            "{ it.a = b.a && it.c == b.c }",
+            "{ x -> x.@a = b.c.a || x.d }",
         ] {
             assert_eq!(found(closure), 1, "{closure}");
         }
