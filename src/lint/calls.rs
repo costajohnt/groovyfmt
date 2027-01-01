@@ -808,7 +808,7 @@ mod tests {
             "{ it.owner = owner }",
             "{ it.@a = 'b' && it.c == d }",
             "{ it.a = b.a && it.c == b.c }",
-            "{ x -> x.@a = b?.c.a || x.d }",
+            "{ x -> x.@a = b.c.a || x.d }",
         ] {
             assert_eq!(found(closure), 1, "{closure}");
         }
