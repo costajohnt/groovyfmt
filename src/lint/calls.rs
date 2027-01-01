@@ -303,9 +303,24 @@ fn joins_parent(cx: &Cx, n: Node) -> bool {
 
 const LOCALE: &str = "This changes the locale of the whole JVM; pass one to the call that needs it";
 
+/// Whether `n` is a statement of a `try` that has a `catch`: `new Version(text)` there finds
+/// out whether the text is valid.
+fn is_tried(cx: &Cx, n: Node) -> bool {
+    let block = cx
+        .parent(n)
+        .filter(|p| p.kind() == "expression_statement")
+        .and_then(|s| cx.parent(s));
+    block
+        .filter(|b| b.kind() == "block")
+        .and_then(|b| cx.parent(b))
+        .is_some_and(|t| {
+            t.kind() == "try_statement" && named(t).iter().any(|c| c.kind() == "catch_clause")
+        })
+}
+
 /// The rules on what a `new` creates.
 pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if !cx.in_test_file() && discarded(cx, n) && !joins_parent(cx, n) {
+    if !cx.in_test_file() && discarded(cx, n) && !joins_parent(cx, n) && !is_tried(cx, n) {
         v.push(at(
             n,
             "UnusedObject",
@@ -521,7 +536,11 @@ fn depends_on(cx: &Cx, set: Node, value: Node) -> bool {
 /// UnnecessarySelfAssignment, and LocaleSetDefault on `Locale.default = x`.
 fn assigned(cx: &Cx, n: Node, l: Node, r: Node, v: &mut Vec<Violation>) {
     let left = text(l, cx.src);
-    if is_path(l) && is_path(r) && left == text(r, cx.src) {
+    // `state.list = state.list` saves a change inside the list on Hubitat and SmartThings
+    let saves = left
+        .split_once('.')
+        .is_some_and(|(of, _)| matches!(of, "state" | "atomicState") && !cx.is_variable(n, of));
+    if is_path(l) && is_path(r) && left == text(r, cx.src) && !saves {
         // `f(x = x)`, written for `f(x: x)`, passes on the variable
         let argument = operator(n) == "="
             && l.kind() == "identifier"
@@ -581,6 +600,11 @@ pub(super) fn binary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// Marks the arguments that `unary` leaves alone.
 pub(super) fn arguments_of(cx: &Cx, n: Node) {
     for a in arguments(n) {
+        // `!null as Runnable` picks the method to match
+        let of = a
+            .child_by_field_name("value")
+            .filter(|_| a.kind() == "cast_expression");
+        let a = of.unwrap_or(a);
         if a.kind() == "unary_expression" {
             cx.mark(a);
         }
@@ -793,6 +817,8 @@ mod tests {
     fn assignments() {
         let src = "x = x\na.b = a.b\nthis.x = x\nx = y\na[0] = a[0]\nxs.findAll { it = 1 }\nxs.find { it.a.b = 1 }\nxs.any { x -> x.a = 1 }\nxs.each { it.a = 1 }\nxs.any { x -> y.a = 1 }\nxs.any { it.xs.each { it.a = 1 } }\nxs.any { x -> x.ys.each { x.a = 1 } }\nxs.any { it.a == 1 }\nx += x\nxs.find { it.@a = 1 && it.b }\nxs.filter { it.a = 1 }\n";
         assert_eq!(lines(src, "UnnecessarySelfAssignment"), vec![1, 2]);
+        let src = "state.a = state.a\natomicState.a.b = atomicState.a.b\nstate = state\ndef f(state) {\n    state.a = state.a\n}\n";
+        assert_eq!(lines(src, "UnnecessarySelfAssignment"), vec![3, 5]);
         assert_eq!(
             lines(src, "ParameterAssignmentInFilterClosure"),
             vec![6, 7, 8, 15]
@@ -855,6 +881,8 @@ mod tests {
             vec![1, 2, 3, 6, 10]
         );
         assert_eq!(lines(src, "MultipleUnaryOperators"), vec![12, 13]);
+        let src = "1 * f(!null as Runnable, !null)\nx = !null as Runnable\n";
+        assert_eq!(lines(src, "UnnecessaryBooleanExpression"), vec![2]);
     }
 
     #[test]
@@ -892,6 +920,9 @@ mod tests {
         assert_eq!(lines_in("ATest.groovy", src, "UnusedObject"), vec![]);
         // a script's last statement, before its methods
         assert_eq!(lines("new A()\ndef f() { 1 }\n", "UnusedObject"), vec![]);
+        // is the text valid?
+        let src = "try {\n  new A(b)\n  c()\n} catch (e) {\n  new A(b)\n  c()\n}\ntry {\n  new A(b)\n  c()\n} finally {\n  d()\n}\ntry {\n  if (b) {\n    new A(b)\n    c()\n  }\n} catch (e) { }\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![5, 9, 16]);
         // a `Node` adds itself to its parent, if it gets one
         let src = "new Node(a, 'b', [c: 1])\nnew groovy.util.Node(a, 'b')\nnew Node(null, 'b')\nnew d.Node(a, 'b')\nh()\n";
         assert_eq!(lines(src, "UnusedObject"), vec![3, 4]);
