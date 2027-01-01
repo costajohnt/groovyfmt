@@ -370,16 +370,16 @@ Rules marked off found, on real code, almost only things written that way on pur
 | ConstantTernaryExpression | off | a ternary or elvis whose condition is a literal, `Boolean.TRUE` / `FALSE`, or a list or map literal |
 | ConstantAssertExpression | off | an `assert` whose condition is a constant (`assert false` marks unreachable code in tests) |
 | ComparisonOfTwoConstants | off | `==`, `!=`, `<`, `<=`, `>`, `>=`, `<=>`, `equals` or `compareTo` between two constants, or lists and maps of them (tests and `expect: 1 == 1` placeholders) |
-| BrokenOddnessCheck | off | `x % 2 == 1`, false for negative odd numbers (nearly every real case is a count that is never negative) |
+| BrokenOddnessCheck | off | `x % 2 == 1`, false for negative odd numbers (nearly every real case is a count that is never negative); not of a `size()`, `length()` or `length` |
 | BigDecimalInstantiation | off | `new BigDecimal(1.1)` or `new java.math.BigDecimal(1.1d)`: a BigDecimal made from a decimal or double literal, which goes through an inexact double; not `1.1f` or a whole number, as in CodeNarc (found only in tests of BigDecimal itself, with values a double holds exactly) |
-| BitwiseOperatorInConditional | off | `\|` or `&` in the condition of an `if`, `while`, ternary or elvis, through the binary operators the condition is made of (`(flags & MASK) != 0` too, as in CodeNarc); not inside a call or a `!` (nearly every real one tests bit flags on purpose) |
+| BitwiseOperatorInConditional | off | `\|` or `&` in the condition of an `if`, `while`, ternary or elvis, as the whole condition or a side of its `&&` and `\|\|`; not one that tests bits, `(flags & MASK) != 0` or `flags & 0x01`, which CodeNarc reports too (`if (flags & MASK)` is reported, and is mostly meant) |
 | EmptySynchronizedStatement | off | a `synchronized` block with nothing in it; a comment counts as content, as for the other empty blocks (the projects below gave nothing to measure it on) |
 | IntegerGetInteger | off | `Integer.getInteger(name)` or `Integer.getInteger(name, default)`, which reads a system property rather than parsing `name` (found mostly deliberate reads of system properties) |
 | RandomDoubleCoercedToZero | off | `Math.random()` cast to `int`, `Integer`, `long` or `Long`, the initial value of a field of one of those types, or returned (directly or from a ternary or elvis branch) from a method declared to return one; not a local variable, as in CodeNarc, nor a `return` inside a closure in the method (nothing to measure it on) |
 | StringLeftShiftDiscarded | on | `s << x` as a statement on a local String: Groovy's `String.leftShift` returns a new StringBuffer and leaves `s` unchanged, so whatever it meant to collect is lost (checked with Groovy 4.0.24). Only for a local declared `String` or with a plain string literal (`def s = ''`) and never assigned anything but a plain string literal, and only where the statement's value goes nowhere: not the last statement of a closure (but one passed to `each`, `eachWithIndex`, `reverseEach`, `forEach` or `times`) of a method that isn't `void`, or a script's last statement. The message offers a StringBuilder or `s += x` without naming either as the fix: both change what later code reading `s` gets |
 | VoidMethodReturnsValue | on | a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile (2.4 to 5: "Cannot use return statement with an expression on a method that returns void"). `return null` compiles and isn't reported, nor is a `return` in a closure in the method. Jenkins rewrites the methods of a pipeline before Groovy checks them, so there it works: in a Jenkinsfile, in `vars/*.groovy`, in a class of a shared library, in a file with `pipeline`, `node`, `library` or `@Library` at its top level and in a script that ends with `return this`, as those for the step `load` do, only a method with `@NonCPS` is reported. A class of a shared library is a file under a `src` directory with a `vars` directory beside it that has a `.groovy` file |
 | UnescapedDollar | on | a `$` in a double-quoted string with neither a name nor `{` after it (`"echo $(date)"`), which Groovy 2.4 to 5 don't compile; reported once for each string |
-| UnnecessaryModOne | off | `x % 1`, always 0 for a whole number (on real code, `x % 1 != 0` tested decimals for a fractional part, which works) |
+| UnnecessaryModOne | off | `x % 1`, always 0, where `x` is a `size()` or `length()`, a whole number or a cast to one; of anything else it may be the part of a decimal after the point, which CodeNarc reports too |
 
 ### Unused code
 
@@ -559,7 +559,7 @@ Where these differ from CodeNarc on purpose:
 | BooleanGetBoolean | off | `Boolean.getBoolean(x)` |
 | ClassForName | off | `Class.forName(...)` |
 | CollectAllIsDeprecated | off | `xs.collectAll { }`, in a file with no `collectAll` of its own |
-| ConfusingMultipleReturns | off | `def a, b = 1`, which sets only `b` |
+| ConfusingMultipleReturns | off | `def a, b = 1`, which sets only `b`; not with a type, `int i, n = 0` |
 | ExplicitGarbageCollection | off | `System.gc()`, `System.runFinalization()` or `Runtime.runtime.gc()` |
 | GStringAsMapKey | off | a map key with something interpolated (`["$name": 1]`) |
 | GStringExpressionWithinString | off | `${...}` in a string in single quotes, not in an annotation |
@@ -824,8 +824,8 @@ Where these differ from CodeNarc on purpose:
 | Rule | Default | Flags |
 |---|---|---|
 | CouldBeSwitchStatement | off | three or more `if`s in a row, `else if` included, that compare the same variable or property with `==` or `instanceof` |
-| FactoryMethodName | off | a method named as the option `regex` says (`build...` or `create...`) in a class not named `...Builder`, and one named `create...` in a class that is; not one with `@Override` |
-| GetterMethodCouldBeProperty | off | a public `getX()` that only returns a number, string, boolean or `null`, a constant, or a name that starts with a capital; the option `ignoreMethodsWithOverrideAnnotation` leaves out those with `@Override` |
+| FactoryMethodName | off | a method named as the option `regex` says (`build...` or `create...`) in a class not named `...Builder`, and one named `create...` in a class that is; not one with `@Override`, nor a name in quotes, such as a Spock feature |
+| GetterMethodCouldBeProperty | off | a public `getX()` that only returns a number, string, boolean or `null`, a constant, or a name that starts with a capital; not in an interface, which can't have properties; the option `ignoreMethodsWithOverrideAnnotation` leaves out those with `@Override` |
 | ImplementationAsType | off | a variable, field, parameter or return type declared as a collection class such as `ArrayList` or `ConcurrentHashMap`, or as `GregorianCalendar` |
 | ImplicitClosureParameter | off | each use of `it` in a closure without parameters, and, unless the option `allowUsingItAsParameterName` is on, a parameter named `it` |
 | JUnitPublicProperty | off | a property (a field without `public`, `protected`, `private` or an annotation) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec`, unless the option `ignorePropertyNames` has it; not in a Spock spec |
@@ -955,7 +955,7 @@ Where they differ from CodeNarc on purpose:
 | GrailsDuplicateConstraint | off | a second entry for the same property in the `constraints` of a domain class |
 | GrailsDuplicateMapping | off | a second entry of the same name in the `mapping` of a domain class, its `columns` included |
 | GrailsPublicControllerMethod | off | a public method of a controller, but for a static one |
-| GrailsServletContextReference | off | `servletContext` in a controller or tag library |
+| GrailsServletContextReference | off | `servletContext` in a controller or tag library; not where it only gives a file or path of the application, such as `servletContext.contextPath` or `getResource(...)` |
 | GrailsStatelessService | off | a field of a service that isn't final; not a property declared with `def`, nor what the options leave out |
 
 The rules on domain classes look at the files in `grails-app/domain`, GrailsStatelessService at those in `grails-app/services`, GrailsPublicControllerMethod at those in `grails-app/controllers`, and GrailsServletContextReference at these and those in `grails-app/taglib`. The option `applyToFilesMatching` names other files instead. GrailsPublicControllerMethod looks only at classes named `...Controller` and GrailsStatelessService only at those named `...Service`, unless `applyToClassNames` names others.
@@ -978,7 +978,7 @@ Where they differ from CodeNarc on purpose:
 | Rule | Default | Flags |
 |---|---|---|
 | JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
-| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares only as `private`, `static`, with parameters or with a result, and without `@Test` or the like, as it can't be a test |
+| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares only as `private`, `static`, with parameters or with a result, and without `@Test` or the like, as it can't be a test, nor of one whose result is used, as a test has none |
 | CoupledTestCase | off | a method called on another class named `...Test`, or a `new` one, in a test class |
 | JUnitAssertAlwaysFails | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it always fails for, in a test class |
 | JUnitAssertAlwaysSucceeds | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it never fails for, in a test class |
