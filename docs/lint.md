@@ -979,7 +979,7 @@ Where they differ from CodeNarc on purpose:
 
 | Rule | Default | Flags |
 |---|---|---|
-| JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
+| JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit`, nor below a comment with the annotation, as in `// @Test` |
 | ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares only as `private`, `static`, with parameters or with a result, and without `@Test` or the like, as it can't be a test, nor of one whose result is used, as a test has none |
 | CoupledTestCase | off | a method called on another class named `...Test`, or a `new` one, in a test class |
 | JUnitAssertAlwaysFails | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it always fails for, in a test class |
@@ -1007,7 +1007,7 @@ None of these has a fix. Another assertion takes other types (`assertTrue(!list)
 
 Where these differ from CodeNarc on purpose:
 
-- JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
+- JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`. It also leaves a test with its annotation commented out, as in `// @Test`, which someone turned off (CodeNarc reports it).
 - An assertion can have its message last, as in JUnit 5: `assertTrue(a, 'why')`. CodeNarc always takes the first argument for the message, and so reports `'why'` as a value that is always true. groovyfmt goes by the static import of the method, or else by where the text is.
 - A method that the file declares, such as its own `assertEquals` or `fail`, is no assertion of JUnit.
 - JUnitSetUpCallsSuper and JUnitTearDownCallsSuper find the call anywhere in the method, as in `finally { super.tearDown() }`. They leave a class alone that extends nothing, where `super.setUp()` doesn't exist.

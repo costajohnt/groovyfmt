@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- JUnitLostTest no longer reports a test below a commented-out annotation, as in `// @Test`: someone turned it off.
+
 ## 0.42.0 (2027-01-01)
 
 ### Added
