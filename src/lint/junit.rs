@@ -12,7 +12,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "JUnitLostTest",
         default: true,
-        description: "a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit`",
+        description: "a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit`, nor below a comment with the annotation, as in `// @Test`",
         why: "JUnit 4 and later run only the methods marked `@Test` or the like, so the test never runs and nothing says so.",
         bad: "import org.junit.Test\n\nclass CartTest {\n    void testTotal() {\n        assert new Cart().total == 0\n    }\n}",
         good: "import org.junit.Test\n\nclass CartTest {\n    @Test\n    void testTotal() {\n        assert new Cart().total == 0\n    }\n}",
@@ -78,6 +78,7 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                 .iter()
                 .any(|x| has_modifier(m, x))
             && !cx.is_called(name)
+            && !turned_off(cx.src, m)
         {
             v.push(at(
                 m.child_by_field_name("name").unwrap_or(m),
@@ -89,6 +90,22 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             ));
         }
     }
+}
+
+/// Whether the comments right before the method have its annotation, as in `// @Test`: someone
+/// turned the test off.
+fn turned_off(src: &str, method: Node) -> bool {
+    std::iter::successors(method.prev_sibling(), Node::prev_sibling)
+        .take_while(|n| n.kind().contains("comment"))
+        .any(|n| {
+            text(n, src)
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '/' || c == '*')
+                .strip_prefix('@')
+                .is_some_and(|a| {
+                    let end = a.find(|c: char| !c.is_alphanumeric()).unwrap_or(a.len());
+                    JUNIT.contains(&&a[..end])
+                })
+        })
 }
 
 #[cfg(test)]
@@ -134,6 +151,21 @@ mod tests {
             f("class ATest { @Test void a() { 'test b'() }\nvoid 'test b'() { } }"),
             0
         );
+        // a test someone turned off
+        for off in [
+            "// @Test\n",
+            "//@Test(timeout = 5)\n",
+            "/* @Test */ ",
+            "// @Test\n// too slow\n",
+        ] {
+            let class =
+                format!("class ATest {{\n@Test void a() {{ }}\n{off}void testB() {{ }}\n}}");
+            assert_eq!(f(&class), 0, "{off}");
+        }
+        for on in ["// @Testing\n", "// needs @Test\n", "// @Test\nint x\n"] {
+            let class = format!("class ATest {{\n{on}void testB() {{ }}\n}}");
+            assert_eq!(f(&class), 1, "{on}");
+        }
         // no JUnit 4 or later, a class that may be a TestCase, and one that is turned off
         assert_eq!(found(class), []);
         assert_eq!(found(&format!("import junit.framework.*\n{class}")), []);
