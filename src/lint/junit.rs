@@ -102,9 +102,7 @@ fn turned_off(src: &str, method: Node) -> bool {
                 .trim_start_matches(|c: char| c.is_whitespace() || c == '/' || c == '*')
                 .strip_prefix('@')
                 .is_some_and(|a| {
-                    let end = a
-                        .find(|c: char| !c.is_alphanumeric())
-                        .unwrap_or(a.len());
+                    let end = a.find(|c: char| !c.is_alphanumeric()).unwrap_or(a.len());
                     JUNIT.contains(&&a[..end])
                 })
         })
@@ -160,7 +158,8 @@ mod tests {
             "/* @Test */ ",
             "// @Test\n// too slow\n",
         ] {
-            let class = format!("class ATest {{\n@Test void a() {{ }}\n{off}void testB() {{ }}\n}}");
+            let class =
+                format!("class ATest {{\n@Test void a() {{ }}\n{off}void testB() {{ }}\n}}");
             assert_eq!(f(&class), 0, "{off}");
         }
         for on in ["// @Testing\n", "// needs @Test\n", "// @Test\nint x\n"] {
